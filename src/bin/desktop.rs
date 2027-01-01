@@ -1,0 +1,172 @@
+use frontier::Game;
+use macroquad::prelude::*;
+fn label(s: &str, x: f32, y: f32, size: f32, c: Color) {
+    draw_text(s, x, y, size, c);
+}
+fn button(x: f32, y: f32, w: f32, s: &str, on: bool) -> bool {
+    let rect = Rect::new(x, y, w, 42.);
+    let hover = rect.contains(mouse_position().into());
+    draw_rectangle(
+        x,
+        y,
+        w,
+        42.,
+        if hover {
+            DARKGRAY
+        } else {
+            Color::from_hex(0x243b43)
+        },
+    );
+    draw_rectangle_lines(x, y, w, 42., 2., if on { GOLD } else { GRAY });
+    label(s, x + 10., y + 27., 19., WHITE);
+    hover && is_mouse_button_pressed(MouseButton::Left)
+}
+fn config() -> Conf {
+    Conf {
+        window_title: "WorldWideWar | Kestrel Crossing".into(),
+        window_width: 960,
+        window_height: 600,
+        window_resizable: false,
+        ..Default::default()
+    }
+}
+#[macroquad::main(config)]
+async fn main() {
+    let mut g = Game::new(1);
+    let mut speed = 0;
+    let mut elapsed = 0.;
+    let mut note = "Choose a route for 1st Brigade, then press Play.";
+    let path = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+        .join("www-kestrel-v1.json");
+    loop {
+        clear_background(Color::from_hex(0x10232b));
+        label("KESTREL CROSSING", 30., 45., 34., WHITE);
+        label(
+            "Control the town at hour 72 by earning more combat points.",
+            30.,
+            75.,
+            20.,
+            LIGHTGRAY,
+        );
+        label(&format!("HOUR {:02} / 72", g.hour), 754., 46., 26., GOLD);
+        for r in 0..2 {
+            let y = 148. + r as f32 * 110.;
+            let c = if r == 0 { GOLD } else { SKYBLUE };
+            let name = ["Rail junction", "Valley road"][r];
+            let n = g.supply(0, r);
+            let eta = if g.hour == 0 {
+                [6, 12][r]
+            } else if g.route[0] == r {
+                g.eta[0].max(g.hour)
+            } else {
+                g.hour + 4
+            };
+            if button(30., y - 20., 180., name, g.route[0] == r) {
+                g.order(0, r)
+            }
+            draw_line(240., 203., 330., y, 3., c);
+            draw_line(330., y, 790., y, 3., c);
+            draw_line(790., y, 875., 203., 3., c);
+            for j in 0..5 {
+                draw_circle(330. + 115. * j as f32, y, 7., c)
+            }
+            label(
+                &format!(
+                    "Capacity {}   |   Brigade {n}/5 per hour   |   Arrival H{eta}",
+                    g.capacity(r)
+                ),
+                315.,
+                y - 19.,
+                19.,
+                if n < 5 { ORANGE } else { WHITE },
+            );
+            let units = match (g.route[0] == r, g.route[1] == r) {
+                (true, true) => "1st Brigade + Rival",
+                (true, false) => "1st Brigade",
+                (false, true) => "Rival",
+                _ => "Clear",
+            };
+            label(units, 330., y + 28., 18., c)
+        }
+        for (x, s) in [(240., "Depot"), (875., "Town")] {
+            draw_circle(x, 203., 11., WHITE);
+            label(s, x - 24., 238., 20., WHITE)
+        }
+        label(
+            &format!(
+                "Combat points     Brigade {}    /    Rival {}       Last hourly power {:?}",
+                g.points[0],
+                g.points[1],
+                g.log.last().unwrap_or(&[0, 0])
+            ),
+            30.,
+            337.,
+            22.,
+            WHITE,
+        );
+        let msg = if g.hour == 72 {
+            match g.points[0].cmp(&g.points[1]) {
+                std::cmp::Ordering::Greater => "Victory: Brigade holds town",
+                std::cmp::Ordering::Less => "Defeat: Rival holds town",
+                _ => "Draw: town contested",
+            }
+        } else if g.supply(0, g.route[0]) < 5 {
+            "Shortage: check route capacity above. Switching costs 4 hours in transit."
+        } else {
+            "Fully supplied. Rail closes from H22 until H30."
+        };
+        label(msg, 30., 380., 21., GOLD);
+        label(
+            "After arrival, each point of supply above enemy power earns one combat point.",
+            30.,
+            411.,
+            19.,
+            LIGHTGRAY,
+        );
+        for (i, s) in ["Pause", "Play", "Fast"].iter().enumerate() {
+            if button(30. + 110. * i as f32, 450., 100., s, speed == i) {
+                speed = i
+            }
+        }
+        if button(470., 450., 110., "Restart", false) {
+            g = Game::new(g.seed);
+            speed = 0;
+            elapsed = 0.;
+            note = "Scenario restarted."
+        }
+        if button(600., 450., 110., "Save", false) {
+            note = if std::fs::write(&path, g.encode()).is_ok() {
+                "Saved."
+            } else {
+                "Save failed."
+            }
+        }
+        if button(730., 450., 110., "Load", false) {
+            if let Some(saved) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| Game::load(&s))
+            {
+                g = saved;
+                speed = 0;
+                elapsed = 0.;
+                note = "Loaded."
+            } else {
+                note = "No valid save found."
+            }
+        }
+        label(note, 30., 550., 20., LIGHTGRAY);
+        elapsed += get_frame_time() * [0., 1., 6.][speed];
+        while elapsed >= 1. && g.hour < 72 {
+            g.order(1, g.ai(1));
+            g.tick();
+            elapsed -= 1.
+        }
+        if g.hour == 72 {
+            speed = 0
+        }
+        next_frame().await
+    }
+}
