@@ -26,6 +26,8 @@ jobs:
             target/release/desktop
             target/release/desktop.exe
           if-no-files-found: error
+      - name: Record headless timings
+        run: cargo run --locked --release --no-default-features --bin bench
 
   exchange:
     needs: build
