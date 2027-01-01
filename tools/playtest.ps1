@@ -97,7 +97,7 @@ try {
     Invoke-Click 510 # Restart
     Save-View 'restart'
     if ((Read-Campaign).hour -ne 0) { throw 'Restart failed' }
-    Set-Content -NoNewline $save $snapshot
+    [IO.File]::WriteAllText($save, $snapshot)
     Invoke-Click 765 # Load
     Start-Sleep -Milliseconds 1200
     Save-View 'restored'
