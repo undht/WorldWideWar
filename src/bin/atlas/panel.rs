@@ -1,0 +1,577 @@
+use super::*;
+
+fn heading(f: &Type, label: &str, y: f32) {
+    text(&f.bold, label, 964., y, 13, BRASS);
+}
+fn rule(y: f32) {
+    line(vec2(964., y), vec2(1260., y), 1., 0x476065)
+}
+fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
+    fill(Rect::new(0., 0., 1280., 68.), INK);
+    line(vec2(0., 67.), vec2(1280., 67.), 2., 0xbb995b);
+    // Crossed chevrons on the command pennant.
+    fill(Rect::new(22., 0., 37., 43.), BRASS);
+    draw_triangle(
+        vec2(22., 43.),
+        vec2(59., 43.),
+        vec2(40.5, 55.),
+        color(BRASS),
+    );
+    for y in [20., 29.] {
+        line(vec2(29., y + 7.), vec2(40.5, y), 4., INK);
+        line(vec2(40.5, y), vec2(52., y + 7.), 4., INK);
+    }
+    text(&f.serif, "Kestrel Crossing", 75., 34., 28, LIGHT);
+    text(
+        &f.bold,
+        "W O R L D W I D E W A R     /     01",
+        76.,
+        52.,
+        11,
+        BRASS,
+    );
+    line(vec2(301., 14.), vec2(301., 53.), 1., 0x476065);
+    text(
+        &f.bold,
+        &format!("HOUR  {:02}   /   72", d.game.hour),
+        327.,
+        32.,
+        18,
+        LIGHT,
+    );
+    fill(Rect::new(327., 44., 160., 5.), 0x425558);
+    fill(
+        Rect::new(327., 44., 160. * d.game.hour as f32 / 72., 5.),
+        BRASS,
+    );
+    for (i, s) in ["II   Pause", ">   Play", ">>   6x"].iter().enumerate() {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(515. + i as f32 * 90., 16., 84., 36.),
+            s,
+            d.speed == i,
+        ) {
+            d.speed = i;
+        }
+    }
+    let reports = format!("Reports   {}", d.game.battles.len());
+    if button(
+        &f.bold,
+        m,
+        Rect::new(898., 16., 135., 36.),
+        &reports,
+        d.reports,
+    ) {
+        d.reports = !d.reports;
+        if d.reports {
+            d.speed = 0;
+            d.history = 0
+        }
+    }
+    if button(&f.bold, m, Rect::new(1045., 16., 64., 36.), "Save", false) {
+        let s = if std::fs::write(&d.save, d.game.encode()).is_ok() {
+            "Map campaign saved."
+        } else {
+            "Cannot write map save."
+        };
+        d.notify(s)
+    }
+    if button(&f.bold, m, Rect::new(1115., 16., 64., 36.), "Load", false) {
+        match std::fs::read_to_string(&d.save)
+            .ok()
+            .and_then(|s| Campaign::load(w, &s))
+        {
+            Some(g) => {
+                d.replace(w, g);
+                d.notify("Campaign restored and paused.")
+            }
+            None => d.notify("No valid map save found. Current game unchanged."),
+        }
+    }
+    if button(
+        &f.bold,
+        m,
+        Rect::new(1185., 16., 79., 36.),
+        "Restart",
+        false,
+    ) {
+        d.restart(w, d.game.player)
+    }
+}
+fn tools(d: &mut Desk, f: &Type, m: Vec2) {
+    fill(LAYERS, INK);
+    for (i, name) in ["Front", "Supply"].iter().enumerate() {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(20. + 100. * i as f32, 88., 98., 30.),
+            name,
+            d.supply == (i == 1),
+        ) {
+            d.supply = i == 1;
+        }
+    }
+    fill(LENS, INK);
+    if button(&f.bold, m, Rect::new(753., 88., 32., 30.), "-", false) {
+        d.cam.zoom_at(VIEW.center(), 0.8)
+    }
+    center(
+        &f.bold,
+        &format!("{:.0}%", 100. * d.cam.zoom()),
+        813.,
+        108.,
+        14,
+        LIGHT,
+    );
+    if button(&f.bold, m, Rect::new(840., 88., 32., 30.), "+", false) {
+        d.cam.zoom_at(VIEW.center(), 1.25)
+    }
+    if button(&f.bold, m, Rect::new(876., 88., 48., 30.), "Fit", false) {
+        d.cam.reset()
+    }
+}
+fn command(
+    w: &World,
+    d: &mut Desk,
+    f: &Type,
+    m: Vec2,
+    supply: &[Delivery],
+    preview: Option<&(Vec<Id>, u32)>,
+) {
+    heading(f, "COMMAND", 99.);
+    for side in SIDES {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(1056. + side.index() as f32 * 104., 79., 100., 31.),
+            country(Some(side)),
+            d.game.player == side,
+        ) && d.game.player != side
+        {
+            d.change(w, side)
+        }
+    }
+    let side = d.game.player;
+    let stock = d.game.stock[side.index()];
+    heading(f, "FORMATIONS", 138.);
+    text(
+        &f.body,
+        &format!("{stock} in reserve"),
+        1158.,
+        138.,
+        14,
+        DIM,
+    );
+    for j in 0..2 {
+        let i = 2 * side.index() + j;
+        let u = &d.game.units[i];
+        let y = 148. + j as f32 * 63.;
+        let r = Rect::new(964., y, 296., 56.);
+        let active = d.unit == i;
+        fill(
+            r,
+            if active || r.contains(m) {
+                0x374b4c
+            } else {
+                INK
+            },
+        );
+        if active {
+            outline(r, 2., BRASS)
+        }
+        if r.contains(m) && is_mouse_button_pressed(MouseButton::Left) {
+            d.unit = i;
+        }
+        fill(Rect::new(973., y + 10., 32., 36.), marker(Some(side)));
+        center(&f.bold, code(i), 989., y + 24., 14, LIGHT);
+        center(&f.bold, &u.strength.to_string(), 989., y + 39., 12, LIGHT);
+        text(&f.bold, group(i), 1016., y + 22., 17, LIGHT);
+        let loc = if u.strength == 0 {
+            "Lost".into()
+        } else if let Some(to) = u.path.last() {
+            format!(
+                "To {}  ·  H{}",
+                w.province(*to).unwrap().name,
+                d.game.hour + u.remaining + network::hours(w, &u.path)
+            )
+        } else {
+            w.province(u.at).unwrap().name.clone()
+        };
+        text(&f.body, &loc, 1016., y + 43., 14, DIM);
+        let n = supply[i].received;
+        text(
+            &f.bold,
+            &format!("{n}/5"),
+            1222.,
+            y + 22.,
+            14,
+            if n < 5 { RED } else { GREEN },
+        );
+    }
+    let g = &d.game;
+    let u = &g.units[d.unit];
+    let dest = w.province(d.target).unwrap();
+    let owner = g.control[&d.target];
+    rule(284.);
+    heading(f, &format!("PROVINCE   /   {}", dest.id.0), 309.);
+    text(&f.serif, &dest.name, 964., 340., 26, LIGHT);
+    text(
+        &f.body,
+        &format!(
+            "{:?}   ·   Owner {:?}   ·   {}",
+            dest.terrain,
+            dest.owner,
+            if dest.id == w.objective() {
+                "Objective"
+            } else if SIDES.iter().any(|&s| dest.id == network::depot(s)) {
+                "Depot"
+            } else {
+                "Transit"
+            }
+        ),
+        964.,
+        363.,
+        15,
+        DIM,
+    );
+    text(
+        &f.bold,
+        &format!("Control   /   {}", country(owner)),
+        964.,
+        387.,
+        15,
+        owner.map_or(BRASS, side_color),
+    );
+    let stationed = g
+        .units
+        .iter()
+        .filter(|x| x.at == d.target && x.strength > 0)
+        .map(|x| format!("{}  {}", code(x.id), x.strength))
+        .collect::<Vec<_>>();
+    text(
+        &f.body,
+        &if stationed.is_empty() {
+            "No troops present".to_string()
+        } else {
+            stationed.join("    /    ")
+        },
+        964.,
+        408.,
+        14,
+        LIGHT,
+    );
+    rule(422.);
+    heading(f, &format!("{}    /    MARCH PREVIEW", code(u.id)), 446.);
+    let lines = if let Some((path, h)) = preview {
+        let eta = g.hour + h;
+        let status = if eta > END {
+            "Too late".to_string()
+        } else {
+            format!("Arrival H{eta:02}")
+        };
+        format!("{} links    ·    {h}h    ·    {status}", path.len() - 1)
+    } else if g.hour >= END {
+        "Campaign ended".into()
+    } else if u.strength == 0 {
+        "Select another formation".into()
+    } else if u.at == d.target {
+        "Select a different destination".into()
+    } else {
+        "Route blocked".into()
+    };
+    text(&f.bold, &lines, 964., 472., 17, LIGHT);
+    let s = &supply[d.unit];
+    let col = if s.received < 5 { RED } else { GREEN };
+    text(
+        &f.bold,
+        &format!("Current supply     {} / 5 per hour", s.received),
+        964.,
+        508.,
+        16,
+        col,
+    );
+    let desc = if u.strength == 0 {
+        "Formation lost".into()
+    } else if s.extra_hours > 0 {
+        format!("{}   +{}h", s.reason, s.extra_hours)
+    } else {
+        s.reason.clone()
+    };
+    text(&f.body, &desc, 964., 530., 15, LIGHT);
+    let suggestion = if g.stock[side.index()] == 0 {
+        "Depot exhausted."
+    } else if s.received < 5 {
+        "Move off the shared link to free capacity."
+    } else if d.supply {
+        "Numbers on links show hourly capacity."
+    } else {
+        "Open Supply to trace the depot route."
+    };
+    text(&f.body, suggestion, 964., 552., 14, DIM);
+    let ordered = preview.is_some_and(|(path, _)| path[1..] == u.path);
+    let can_move = preview.is_some_and(|(_, h)| g.hour + h <= END) && !ordered;
+    let can_stop = !u.path.is_empty() && g.hour < END;
+    let issue = button(
+        &f.bold,
+        m,
+        Rect::new(964., 579., 191., 46.),
+        if ordered {
+            "Marching"
+        } else {
+            "Issue order   >"
+        },
+        can_move,
+    );
+    let stop = button(
+        &f.bold,
+        m,
+        Rect::new(1163., 579., 97., 46.),
+        "Cancel",
+        false,
+    );
+    if issue {
+        if can_move {
+            match d.game.order(w, side, d.unit, d.target) {
+                Ok(()) => d.notify(format!(
+                    "{} ordered to {}. Press Play to advance.",
+                    code(d.unit),
+                    dest.name
+                )),
+                Err(e) => d.notify(e),
+            }
+        } else {
+            d.notify(if ordered {
+                "This formation already has that order."
+            } else {
+                "Choose an active formation and a reachable destination."
+            })
+        }
+    } else if stop {
+        if can_stop {
+            let _ = d.game.cancel(side, d.unit);
+            d.notify("Order cancelled. Formation holding its last province.")
+        } else {
+            d.notify("No active march to cancel.")
+        }
+    }
+}
+fn reports(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
+    let g = &d.game;
+    heading(f, "CAMPAIGN REPORT", 101.);
+    text(
+        &f.serif,
+        &format!("Hour {}   /   72", g.hour),
+        964.,
+        134.,
+        26,
+        LIGHT,
+    );
+    for (i, side) in SIDES.iter().enumerate() {
+        let y = 166. + i as f32 * 53.;
+        text(
+            &f.bold,
+            country(Some(*side)),
+            964.,
+            y,
+            17,
+            side_color(*side),
+        );
+        text(
+            &f.body,
+            &format!(
+                "{} lost    ·    {}h short    ·    {} orders",
+                g.losses[i], g.shortages[i], g.changes[i]
+            ),
+            964.,
+            y + 21.,
+            15,
+            LIGHT,
+        );
+    }
+    rule(257.);
+    let n = g.battles.len();
+    if n == 0 {
+        heading(f, "NO BATTLES YET", 290.);
+    } else {
+        let i = n - 1 - d.history.min(n - 1);
+        let b = &g.battles[i];
+        heading(
+            f,
+            &format!("BATTLE   {} / {}      ·      H{}", i + 1, n, b.hour),
+            286.,
+        );
+        text(
+            &f.serif,
+            &w.province(b.site).unwrap().name,
+            964.,
+            317.,
+            25,
+            LIGHT,
+        );
+        text(&f.body, "Alder   /   Veyra", 964., 342., 15, DIM);
+        for (j, (title, pair)) in [
+            ("Power", b.power),
+            ("Supplies", b.supplied),
+            ("Losses", b.losses),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            text(
+                &f.bold,
+                &format!("{title}     {}   /   {}", pair[0], pair[1]),
+                964.,
+                365. + j as f32 * 22.,
+                16,
+                LIGHT,
+            );
+        }
+        text(
+            &f.bold,
+            &format!("Control   /   {}", country(b.control)),
+            964.,
+            435.,
+            16,
+            BRASS,
+        );
+        for (j, &(unit, to)) in b.retreats.iter().enumerate() {
+            text(
+                &f.body,
+                &format!(
+                    "{} withdrew to {}",
+                    code(unit),
+                    w.province(to).unwrap().name
+                ),
+                964.,
+                459. + 20. * j as f32,
+                14,
+                LIGHT,
+            );
+        }
+        if button(
+            &f.bold,
+            m,
+            Rect::new(964., 499., 142., 32.),
+            "<   Older",
+            false,
+        ) {
+            d.history = (d.history + 1).min(n - 1)
+        }
+        if button(
+            &f.bold,
+            m,
+            Rect::new(1118., 499., 142., 32.),
+            "Newer   >",
+            false,
+        ) {
+            d.history = d.history.saturating_sub(1)
+        }
+    }
+    text(
+        &f.body,
+        "Power = strength / 10 rounded up,",
+        964.,
+        555.,
+        15,
+        DIM,
+    );
+    text(
+        &f.body,
+        "+3 per supply and +2 for defenders.",
+        964.,
+        575.,
+        15,
+        DIM,
+    );
+    if button(
+        &f.bold,
+        m,
+        Rect::new(964., 591., 296., 35.),
+        "Return to command",
+        true,
+    ) {
+        d.reports = false
+    }
+}
+
+pub(super) fn draw(
+    w: &World,
+    d: &mut Desk,
+    f: &Type,
+    m: Vec2,
+    hover: Option<Id>,
+    supply: &[Delivery],
+    preview: Option<&(Vec<Id>, u32)>,
+) {
+    tools(d, f, m);
+    fill(Rect::new(944., 68., 336., 580.), PANEL);
+    if d.reports {
+        reports(w, d, f, m)
+    } else {
+        command(w, d, f, m, supply, preview)
+    }
+    bar(w, d, f, m);
+    let g = &d.game;
+    let legend = if let Some(id) = hover {
+        let p = w.province(id).unwrap();
+        format!(
+            "{}    /    {:?}    /    Owner {:?}    /    Control {}",
+            p.name,
+            p.terrain,
+            p.owner,
+            country(g.control[&id])
+        )
+    } else if d.supply {
+        "Depot path    /    Hourly link capacity    /    CUT = rail closed".into()
+    } else {
+        "Railway north    /    Valley road south    /    Rail cut H22–30".into()
+    };
+    let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
+    fill(Rect::new(16., 596., width, 34.), INK);
+    text(&f.bold, &legend, 29., 618., 14, LIGHT);
+    fill(Rect::new(0., 648., 1280., 72.), INK);
+    line(vec2(0., 648.), vec2(1280., 648.), 2., 0xb18f5f);
+    let result = if g.hour == END {
+        match g.winner() {
+            Some(c) if c == g.player => "VICTORY",
+            Some(_) => "DEFEAT",
+            None => "DRAW",
+        }
+    } else if d.speed == 0 {
+        "PAUSED"
+    } else {
+        "RUNNING"
+    };
+    fill(Rect::new(20., 664., 95., 39.), BRASS);
+    center(&f.bold, result, 67., 689., 15, INK);
+    let msg = if get_time() < d.notice {
+        d.note.clone()
+    } else if g.hour == END {
+        format!(
+            "Kestrel Crossing at H72   /   {}. See Reports for battles and losses.",
+            country(g.winner())
+        )
+    } else {
+        "Hold Kestrel Crossing at H72. Select a formation, click a province, then issue the order."
+            .into()
+    };
+    text(&f.bold, &msg, 134., 677., 16, LIGHT);
+    text(
+        &f.body,
+        "Drag to pan     /     Wheel to zoom     /     Home to fit     /     Space to play or pause",
+        134.,
+        701.,
+        14,
+        DIM,
+    );
+    heading(f, "TOWN CONTROL", 676.);
+    text(
+        &f.bold,
+        country(g.winner()),
+        964.,
+        701.,
+        20,
+        g.winner().map_or(LIGHT, side_color),
+    );
+}

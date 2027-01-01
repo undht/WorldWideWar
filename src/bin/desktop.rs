@@ -1,3 +1,5 @@
+mod atlas;
+
 use frontier::Game;
 use macroquad::prelude::*;
 
@@ -61,16 +63,31 @@ fn button(x: f32, y: f32, w: f32, s: &str, on: bool) -> bool {
     hover && is_mouse_button_pressed(MouseButton::Left)
 }
 fn config() -> Conf {
+    let (width, height) = if flag("--classic") {
+        (960, 600)
+    } else if flag("--small") {
+        (960, 540)
+    } else if flag("--full-hd") {
+        (1920, 1080)
+    } else {
+        (1280, 720)
+    };
     Conf {
         window_title: "WorldWideWar | Kestrel Crossing".into(),
-        window_width: 960,
-        window_height: 600,
-        window_resizable: false,
+        window_width: width,
+        window_height: height,
+        window_resizable: !flag("--classic"),
         ..Default::default()
     }
 }
+fn flag(name: &str) -> bool {
+    std::env::args().any(|arg| arg == name)
+}
 #[macroquad::main(config)]
 async fn main() {
+    if !flag("--classic") {
+        return atlas::run().await;
+    }
     let mut g = Game::new(1);
     let mut speed = 0;
     let mut elapsed = 0.;

@@ -1,5 +1,7 @@
 # Windows hosted runner only. Send input to our own test window and save
 # snapshots of the client area on the disposable VM.
+param([switch]$Map)
+
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a hosted runner' }
 Add-Type -AssemblyName System.Windows.Forms
@@ -14,27 +16,35 @@ public class Client {
 '@ -ReferencedAssemblies System.Drawing.Primitives
 
 $outDir = (New-Item -ItemType Directory -Path target/playtest -Force).FullName
-$save = Join-Path $outDir 'www-kestrel-v1.json'
+$saveName = if ($Map) { 'www-kestrel-map-v2.json' } else { 'www-kestrel-v1.json' }
+$save = Join-Path $outDir $saveName
 function Invoke-Click([int]$x, [int]$y = 470) {
+    # Map controls use a 1280 × 720 layout in a 960 × 540 client.
+    if ($Map) { $x = $x * 0.75; $y = $y * 0.75 }
     $pos = $x + ($y -shl 16)
     foreach ($eventId in 0x200, 0x201, 0x202) {
         if (![Client]::PostMessage($window, $eventId, [int]($eventId -eq 0x201), $pos)) {
             throw 'Click failed'
         }
+        if ($Map -and $eventId -eq 0x201) { Start-Sleep -Milliseconds 100 }
     }
     Start-Sleep -Milliseconds 150
 }
 function Read-Campaign {
     $before = (Get-Item $save -ErrorAction SilentlyContinue).LastWriteTimeUtc
-    Invoke-Click 635
     for ($i = 0; $i -lt 50; $i++) {
+        if ($game.HasExited) { throw "Game exited during save with code $($game.ExitCode)" }
+        # A visible window can precede the first rendered frame on software GL.
+        if ($i % 10 -eq 0) {
+            if ($Map) { Invoke-Click 1080 35 } else { Invoke-Click 635 }
+        }
         $current = Get-Item $save -ErrorAction SilentlyContinue
         if ($current.Length -gt 0 -and $current.LastWriteTimeUtc -ne $before) {
             return Get-Content -Raw $save | ConvertFrom-Json
         }
         Start-Sleep -Milliseconds 100
     }
-    throw 'Save did not update'
+    throw "Save did not update: $save"
 }
 function Save-View([string]$name) {
     $point = [Drawing.Point]::Empty
@@ -50,8 +60,39 @@ function Save-View([string]$name) {
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
+function Test-Map {
+    $start = Read-Campaign
+    if ($start.hour -ne 0 -or $start.player -cne 'alder' -or $start.orders.Count -ne 0) {
+        throw 'Expected an empty Alder campaign at H0'
+    }
+    Save-View 'map-start'
+    Invoke-Click 1050 604 # Issue order to Kestrel Crossing
+    $ordered = Read-Campaign
+    if ($ordered.orders.Count -ne 1 -or $ordered.orders[0].unit -ne 0 -or
+        $ordered.orders[0].target -ne 300 -or $ordered.hour -ne 0) {
+        throw 'Expected a single order from brigade 0 to province 300 while paused'
+    }
+    $snapshot = Get-Content -Raw $save
+    Save-View 'map-ordered'
+    Invoke-Click 1215 35 # Restart
+    $reset = Read-Campaign
+    if ($reset.hour -ne 0 -or $reset.orders.Count -ne 0) { throw 'Map restart failed' }
+    Invoke-Click 1180 94 # Veyra
+    if ((Read-Campaign).player -cne 'veyra') { throw 'Veyra selection failed' }
+    Save-View 'map-veyra'
+    Invoke-Click 1100 94 # Alder
+    if ((Read-Campaign).player -cne 'alder') { throw 'Alder selection failed' }
+    [IO.File]::WriteAllText($save, $snapshot)
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $snapshot) { throw 'Map load failed to restore the order' }
+    Save-View 'map-restored'
+    Write-Host 'Map passed: H0 order 0 -> 300, restart, both countries, save and reload.'
+}
+
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)
-$game = Start-Process ./mesa/x64/desktop.exe -PassThru -Environment @{
+$mode = if ($Map) { '--small' } else { '--classic' }
+$game = Start-Process ./mesa/x64/desktop.exe -ArgumentList $mode -PassThru -Environment @{
     USERPROFILE = $outDir
     GALLIUM_DRIVER = 'llvmpipe'
 }
@@ -59,12 +100,20 @@ try {
     for ($n = 0; $n -lt 100; $n++) {
         $game.Refresh()
         if ($game.HasExited) { throw "Early exit $($game.ExitCode)" }
-        if ($game.MainWindowTitle -like '*Kestrel Crossing*') { break }
+        if ($game.MainWindowHandle.ToInt64() -and ($Map -or $game.MainWindowTitle -like '*Kestrel Crossing*')) { break }
         Start-Sleep -Milliseconds 200
     }
     $window = $game.MainWindowHandle
     if (!$window.ToInt64()) { throw 'No Kestrel window' }
     Start-Sleep -Seconds 2
+    if ($Map) {
+        try { Test-Map }
+        catch {
+            if (!$game.HasExited) { Save-View 'map-failure' }
+            throw
+        }
+        return
+    }
     Save-View 'start'
     Invoke-Click 170 # Play
     Start-Sleep -Milliseconds 1200

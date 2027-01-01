@@ -1,3 +1,6 @@
+pub mod campaign;
+pub mod network;
+pub mod opponent;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

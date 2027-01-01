@@ -16,6 +16,7 @@ jobs:
       - run: cargo build --locked --release --bin desktop
       # Hosted VMs lack a discrete GPU. Keep software GL local to this test.
       - name: Prepare isolated Mesa OpenGL runtime
+        id: mesa
         run: |
           $uri = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
           Invoke-WebRequest $uri -OutFile mesa.7z
@@ -24,8 +25,11 @@ jobs:
           }
           7z x mesa.7z -omesa -y
           Copy-Item target/release/desktop.exe mesa/x64/
-      - name: Exercise the release executable
+      - name: Play classic Kestrel
         run: ./tools/playtest.ps1
+      - name: Exercise the map, commands and saves
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        run: ./tools/playtest.ps1 -Map
       - uses: actions/upload-artifact@v7
         if: always()
         with:
