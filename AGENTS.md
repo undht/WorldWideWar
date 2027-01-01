@@ -1,0 +1,1 @@
+For the first implementation session, follow START_HERE.md. Treat the PDF as design background. Keep simulation logic independent of rendering and test native Windows and Linux separately. Record commands, measured results, remaining work and platform gaps in CURRENT_STATUS.md. Never report planned benchmarks as results.
