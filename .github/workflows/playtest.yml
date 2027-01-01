@@ -1,0 +1,33 @@
+name: Windows desktop playtest
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/playtest.yml
+      - tools/playtest.ps1
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release --bin desktop
+      # Hosted VMs lack a discrete GPU. Keep software GL local to this test.
+      - name: Prepare isolated Mesa OpenGL runtime
+        run: |
+          $uri = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
+          Invoke-WebRequest $uri -OutFile mesa.7z
+          if ((Get-FileHash mesa.7z).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw 'Unexpected Mesa download'
+          }
+          7z x mesa.7z -omesa -y
+          Copy-Item target/release/desktop.exe mesa/x64/
+      - name: Exercise the release executable
+        run: ./tools/playtest.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Kestrel-Windows-playtest
+          path: target/playtest/

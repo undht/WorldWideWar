@@ -1,5 +1,44 @@
 use frontier::Game;
 use macroquad::prelude::*;
+
+fn arrival_label(game: &Game, route: usize) -> String {
+    if route == game.route[0] {
+        let eta = game.eta[0];
+        if game.hour >= eta {
+            return format!("Arrived H{eta}");
+        }
+        return format!("Arrival H{eta}");
+    }
+
+    let eta = if game.hour == 0 {
+        [6, 12][route]
+    } else {
+        game.hour + 4
+    };
+    if eta >= 72 {
+        return "Too late".into();
+    }
+    format!("Arrival H{eta}")
+}
+
+#[test]
+fn arrival_stays_fixed_after_reaching_town() {
+    let mut game = Game::new(1);
+    assert_eq!(arrival_label(&game, 0), "Arrival H6");
+    assert_eq!(arrival_label(&game, 1), "Arrival H12");
+    for _ in 0..8 {
+        game.tick();
+    }
+    assert_eq!(arrival_label(&game, 0), "Arrived H6");
+    assert_eq!(arrival_label(&game, 1), "Arrival H12");
+    game.order(0, 1);
+    assert_eq!(arrival_label(&game, 1), "Arrival H12");
+    for _ in 8..25 {
+        game.tick();
+    }
+    assert_eq!(arrival_label(&game, 1), "Arrived H12");
+}
+
 fn label(s: &str, x: f32, y: f32, size: f32, c: Color) {
     draw_text(s, x, y, size, c);
 }
@@ -57,13 +96,6 @@ async fn main() {
             let c = if r == 0 { GOLD } else { SKYBLUE };
             let name = ["Rail junction", "Valley road"][r];
             let n = g.supply(0, r);
-            let eta = if g.hour == 0 {
-                [6, 12][r]
-            } else if g.route[0] == r {
-                g.eta[0].max(g.hour)
-            } else {
-                g.hour + 4
-            };
             if button(30., y - 20., 180., name, g.route[0] == r) {
                 g.order(0, r)
             }
@@ -75,8 +107,9 @@ async fn main() {
             }
             label(
                 &format!(
-                    "Capacity {}   |   Brigade {n}/5 per hour   |   Arrival H{eta}",
-                    g.capacity(r)
+                    "Capacity {}   |   Brigade {n}/5 per hour   |   {}",
+                    g.capacity(r),
+                    arrival_label(&g, r)
                 ),
                 315.,
                 y - 19.,
@@ -113,8 +146,14 @@ async fn main() {
                 std::cmp::Ordering::Less => "Defeat: Rival holds town",
                 _ => "Draw: town contested",
             }
+        } else if g.capacity(0) == 0 && g.route[0] == 0 {
+            "Rail closed until H30. Switching to Valley road costs 4 hours."
         } else if g.supply(0, g.route[0]) < 5 {
             "Shortage: check route capacity above. Switching costs 4 hours in transit."
+        } else if g.capacity(0) == 0 {
+            "Fully supplied. Rail closed until H30."
+        } else if g.hour >= 30 {
+            "Fully supplied. Rail has reopened."
         } else {
             "Fully supplied. Rail closes from H22 until H30."
         };
