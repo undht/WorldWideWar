@@ -1,0 +1,22 @@
+{
+  "depot": 100,
+  "objective": 300,
+  "provinces": [
+    {"id": 100, "name": "Wren Depot",      "center": [0, 3],  "terrain": "plains", "owner": "alder", "controller": "alder"},
+    {"id": 110, "name": "Ember Fields",    "center": [2, 1],  "terrain": "plains", "owner": "alder", "controller": "alder"},
+    {"id": 120, "name": "Ashwood",         "center": [4, 0],  "terrain": "forest", "owner": "alder", "controller": "alder"},
+    {"id": 130, "name": "Reed Junction",   "center": [6, 1],  "terrain": "urban",  "owner": "veyra", "controller": "alder"},
+    {"id": 140, "name": "Stonecut",        "center": [8, 0],  "terrain": "hills",  "owner": "veyra", "controller": "veyra"},
+    {"id": 150, "name": "High Bridge",     "center": [10, 1], "terrain": "plains", "owner": "veyra", "controller": "veyra"},
+    {"id": 210, "name": "Willow Ford",     "center": [2, 5],  "terrain": "plains", "owner": "alder", "controller": "alder"},
+    {"id": 220, "name": "Fern Hollow",     "center": [4, 7],  "terrain": "forest", "owner": "alder", "controller": "alder"},
+    {"id": 230, "name": "Long Valley",     "center": [6, 8],  "terrain": "plains", "owner": "alder", "controller": "alder"},
+    {"id": 240, "name": "Grey Fell",       "center": [8, 7],  "terrain": "hills",  "owner": "veyra", "controller": "veyra"},
+    {"id": 250, "name": "Orchard Bank",    "center": [10, 5], "terrain": "plains", "owner": "veyra", "controller": "veyra"},
+    {"id": 300, "name": "Kestrel Crossing", "center": [12, 3], "terrain": "urban", "owner": "veyra", "controller": null}
+  ],
+  "links": [
+    [100, 110], [110, 120], [120, 130], [130, 140], [140, 150], [150, 300],
+    [100, 210], [210, 220], [220, 230], [230, 240], [240, 250], [250, 300]
+  ]
+}

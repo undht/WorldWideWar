@@ -1,3 +1,5 @@
+pub mod world;
+
 use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Game {
