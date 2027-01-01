@@ -30,9 +30,20 @@ One synthetic tick rebuilds an entire distance field by breadth-first search on 
 
 These timings cover only the synthetic traversal. A future 25,000-province game will have different data and simulation work. Measure that game directly once available.
 
+## Native CI measurements
+
+The [native build at 6f798f5](https://github.com/undht/WorldWideWar/actions/runs/53155082444) tested the same inputs once per runner. Each pair is p50 / p99. CPUs and VM scheduling differ, so these runs cannot establish OS performance parity.
+
+| Host and processor reported by runner | Individual tick (ns) | Per-game mean over 512 (ns) | 25,000-node search (ms) |
+|---|---:|---:|---:|
+| Linux, AMD EPYC 7763 | 40 / 111 | 14.89 / 280.91 | 0.1085 / 0.1350 |
+| Windows, AMD64 Family 25 Model 17 Stepping 1 | Below timer resolution / 200 | 13.28 / 252.54 | 0.0834 / 0.1079 |
+
+On Windows the timer returned zero elapsed nanoseconds for at least half the individual samples. The benchmark now labels such results explicitly. Use the batched measurements when comparing the cost of the tiny scenario.
+
 ## Reproduction and limitations
 
-- Recorded three consecutive runs on a shared Debian 13 x86-64 VM with three visible vCPUs, AMD EPYC 9V74, Rust 1.101.0, Cargo release profile, one benchmark thread. Windows timings remain unmeasured.
+- The first two tables record three consecutive runs on a shared Debian 13 x86-64 VM with three visible vCPUs, AMD EPYC 9V74, Rust 1.101.0, Cargo release profile, one benchmark thread. Other work including the desktop playtest was running concurrently. Three follow-up runs after closing the client and virtual display yielded synthetic search p50 of 0.091–0.093 ms and p99 of 1.32–2.87 ms.
 - Each workload discards 576 warmup samples and keeps 4,608 timed samples. For Kestrel these are 8 warmup and 64 measured campaigns per game. Each run uses the same deterministic inputs.
 - The program sorts elapsed wall-clock nanoseconds from Rust's monotonic clock and reports nearest-rank p50 and p99. Throughput divides total updates by total measured time, including scheduler interruptions.
 - The variation between runs, especially the synthetic p99, makes this a noisy reference. Compare repeated measurements on equivalent idle hardware before drawing conclusions about an optimization. These measurements do not cover frame times or input response.

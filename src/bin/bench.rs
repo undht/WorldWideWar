@@ -16,16 +16,19 @@ fn percentile(sorted: &[u128], p: usize) -> u128 {
     sorted[(p * sorted.len()).div_ceil(100) - 1]
 }
 
+fn latency(ns: u128, batch: usize) -> String {
+    if ns == 0 {
+        return "below timer resolution".into();
+    }
+    format!("{:.2} ns/tick", ns as f64 / batch as f64)
+}
+
 fn report(name: &str, batch: usize, samples: &mut [u128]) {
     let measured = &mut samples[WARMUP..];
     measured.sort_unstable();
-    let ns = |p| percentile(measured, p) as f64 / batch as f64;
+    let time = |p| latency(percentile(measured, p), batch);
     let seconds = measured.iter().sum::<u128>() as f64 / 1e9;
-    println!(
-        "{name}: batch={batch} p50={:.2} ns/tick p99={:.2} ns/tick",
-        ns(50),
-        ns(99)
-    );
+    println!("{name}: batch={batch} p50={} p99={}", time(50), time(99));
     if seconds > 0.0 {
         println!(
             "  timed throughput: {:.0} ticks/s",
@@ -135,6 +138,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_rounding_does_not_imply_zero_cost() {
+        assert_eq!(latency(0, 1), "below timer resolution");
+        assert_eq!(latency(7000, 500), "14.00 ns/tick");
+    }
 
     #[test]
     fn percentile_uses_nearest_rank() {
