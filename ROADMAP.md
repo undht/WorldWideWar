@@ -15,7 +15,7 @@ First objective: command either side on a small, readable map and win a 72-hour 
 
 | ID | Change | Evidence required to advance |
 |---|---|---|
-| 01 | Preserve Kestrel with a fixed command trace for both routes, a switch, the closure and a restart. | Assert points, stocks and shortages at H22, H30 and H72 against independently calculated expectations. Reload during closure and compare every remaining tick. |
+| 01 ✓ | Preserve Kestrel with a fixed command trace for both routes, a switch, the closure and a restart. | Assert points, stocks and shortages at H22, H30 and H72 against independently calculated expectations. Reload during closure and compare every remaining tick. |
 | 02 | Run the existing desktop build and inspect the controls and save flow. | Record OS, resolution, clipping, pause behavior and whether displayed arrivals agree with results. Track unavailable platforms separately. |
 | 03 | Exchange a midgame save and replay trace between Windows and Linux CI jobs. | Both directions finish with matching canonical state. A tampered save is rejected. |
 | 04 | Add a repeatable headless benchmark and a separate 25,000-node synthetic workload. | Record CPU, build, seed, workload, median and p99 tick times. Keep synthetic results separate from gameplay. |
