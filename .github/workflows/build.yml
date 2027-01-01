@@ -9,13 +9,42 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --locked
+        env:
+          KESTREL_EXCHANGE: export
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Replay-${{ runner.os }}
+          path: target/exchange/
+          if-no-files-found: error
       - run: cargo build --locked --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Kestrel-${{ runner.os }}
           path: |
             target/release/desktop
             target/release/desktop.exe
           if-no-files-found: error
+
+  exchange:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            source: Windows
+          - os: windows-latest
+            source: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Replay-${{ matrix.source }}
+          path: target/exchange/
+      - name: Verify foreign save and replay
+        env:
+          KESTREL_EXCHANGE: verify
+        run: cargo test --locked --no-default-features --test exchange -- --nocapture
