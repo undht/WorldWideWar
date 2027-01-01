@@ -16,10 +16,10 @@ First objective: command either side on a small, readable map and win a 72-hour 
 | ID | Change | Evidence required to advance |
 |---|---|---|
 | 01 ✓ | Preserve Kestrel with a fixed command trace for both routes, a switch, the closure and a restart. | Assert points, stocks and shortages at H22, H30 and H72 against independently calculated expectations. Reload during closure and compare every remaining tick. |
-| 02 | Run the existing desktop build and inspect the controls and save flow. | Record OS, resolution, clipping, pause behavior and whether displayed arrivals agree with results. Track unavailable platforms separately. |
-| 03 | Exchange a midgame save and replay trace between Windows and Linux CI jobs. | Both directions finish with matching canonical state. A tampered save is rejected. |
-| 04 | Add a repeatable headless benchmark and a separate 25,000-node synthetic workload. | Record CPU, build, seed, workload, median and p99 tick times. Keep synthetic results separate from gameplay. |
-| 05 | Define stable province IDs, terrain, neighbors, ownership and control in a small original scenario. | Validate 12 provinces. Reject duplicate IDs, broken links and unreachable objectives. Preserve legacy saves. |
+| 02 ✓ | Run the existing desktop build and inspect the controls and save flow. | Record OS, resolution, clipping, pause behavior and whether displayed arrivals agree with results. Track unavailable platforms separately. |
+| 03 ✓ | Exchange a midgame save and replay trace between Windows and Linux CI jobs. | Both directions finish with matching canonical state. A tampered save is rejected. |
+| 04 ✓ | Add a repeatable headless benchmark and a separate 25,000-node synthetic workload. | Record CPU, build, seed, workload, median and p99 tick times. Keep synthetic results separate from gameplay. |
+| 05 ✓ | Define stable province IDs, terrain, neighbors, ownership and control in a small original scenario. | Validate 12 provinces. Reject duplicate IDs, broken links and unreachable objectives. Preserve legacy saves. |
 | 06 | Draw province boundaries and labels. Add camera pan, cursor-centered zoom and reset. | Verify screen-to-map round trips and inspect at 1280×720 and 1920×1080. |
 | 07 | Add hover, click selection and a province inspector. | Boundary clicks resolve consistently. UI clicks never issue map orders. Check labels without color. |
 | 08 | Let players choose either country. Display formations, owner and current controller. | Swap sides, restart and reload. Reject commands to enemy units. |

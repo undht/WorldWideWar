@@ -6,4 +6,4 @@ The native build jobs set `KESTREL_EXCHANGE=export` and upload `target/exchange/
 
 Verification rejects the wrong producer, unexpected commands or an invalid save. It independently simulates the trace from the seed, checks the encoded state at each hour and compares the resumed game to that uninterrupted run through H72. The test also edits the score in an otherwise valid save and requires the loader to reject it. This checks consistency with the recorded orders. It cannot authenticate the origin of a save.
 
-Both exchange jobs must pass for cross-platform evidence. A local pass alone only covers one operating system.
+Both exchange jobs passed in [run 53155082444](https://github.com/undht/WorldWideWar/actions/runs/53155082444) at 6f798f5. A local pass alone only covers one operating system.

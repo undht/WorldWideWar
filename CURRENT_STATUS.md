@@ -1,23 +1,13 @@
-# Active step 02 — desktop playtest
+# Active step 06 — interactive map
 
-Next run `cargo run --locked --release` in a graphical session. Follow [Step 02](ROADMAP.md) on Windows and Linux. Record the OS, resolution, clipping, pause and restart behavior, arrival forecasts versus actual arrivals, and a save/load during the closure. Native desktop interaction, frame pacing and usability remain unverified.
+Start with camera transforms and screen-to-map round-trip tests. Read [Step 06](ROADMAP.md), [the map notes](docs/step05.md) and `src/bin/desktop.rs`. Use the 12 anchors in `World::kestrel()` to place labels. Province boundaries still need geometry. Keep the existing route scenario playable and inspect at 1280 × 720 and 1920 × 1080.
 
-## Step 01 — Kestrel regression trace
+## Completed through Step 05
 
-Revision `ca09b8c` adds [three integration tests](tests/kestrel.rs) without changing gameplay. The seed 4 trace scripts both sides, checks all 72 hours of combat power and freezes the result after H72. The H26 reload matches the uninterrupted campaign for all 46 remaining ticks, including a new order at H35. A same-seed simulation restart reproduces the final state and log.
+- **01** · [Regression trace](tests/kestrel.rs). Seed 4, two route changes and the eight-hour rail closure yield 48–24 points after 72 hours. Replaying a save from H26 and restarting from the seed preserve the final state.
+- **02** · [Desktop playtest](docs/step02.md). Fixed the moving arrival label and outdated closure notice. Checked Linux and native Windows with software graphics. The Windows taskbar covered the bottom margin on the small test display. Hardware rendering and high-DPI behavior remain unverified.
+- **03** · [Save exchange](docs/step03.md). Both native jobs matched all 73 states and rejected a modified score in [CI](https://github.com/undht/WorldWideWar/actions/runs/53155082444).
+- **04** · [Headless timings](docs/step04.md). Keep full-game ticks separate from synthetic graph searches. Compare multiple runs on equivalent hosts. At 0e70860 the benchmark reports samples below clock resolution explicitly.
+- **05** · [Kestrel graph](scenarios/kestrel.json). The two original corridors are validated independently of legacy combat and save data. The desktop still draws a schematic. Graph-based movement and supply come later.
 
-| Completed hours | Points | Stock | Hours short |
-|---|---|---|---|
-| 22 | 45 / 2 | 401 / 400 | 7 / 7 |
-| 30 | 45 / 2 | 401 / 400 | 15 / 15 |
-| 72 | 48 / 24 | 198 / 198 | 20 / 20 |
-
-Local Linux checks passed with `cargo test --locked --test kestrel`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (5 passed) and `cargo build --locked --release`. Reopening rail one hour early in a temporary copy caused the expected failure at H29.
-
-[Native builds for ca09b8c](https://github.com/undht/WorldWideWar/actions/runs/53154168638) passed tests, release compilation and artifact upload on both Windows and Linux.
-
-## First prototype
-
-Across 20 seeds with sides swapped, the forecast policy won 40/40 against always using rail and experienced 10 shortage hours versus 842. This simple baseline ignores a guaranteed rail closure. The result says little about performance against adaptive players.
-
-The 12 locations are schematic. Orders apply immediately at the current simulation hour. Shared capacity splits evenly with odd units alternating by hour. Both sides receive supplies before simultaneous combat. Equal final scores leave the town contested.
+Local checks at 0e70860 passed with `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (16 tests), `cargo build --locked --release` and `cargo run --locked --release --no-default-features --bin bench`. CI builds both native clients and runs the exchange on pushes. The Windows playtest is separately dispatchable.
