@@ -1,6 +1,12 @@
-# Active step 06 — interactive map
+# Step 13 — tutorial and campaign summary
 
-Start with camera transforms and screen-to-map round-trip tests. Read [Step 06](ROADMAP.md), [the map notes](docs/step05.md) and `src/bin/desktop.rs`. Use the 12 anchors in `World::kestrel()` to place labels. Province boundaries still need geometry. Keep the existing route scenario playable and inspect at 1280 × 720 and 1920 × 1080.
+Continue from `3f99b2c`. The 12-province campaign is the default desktop mode. Use `--classic` for the original two-route game. The map, camera, inspector, country selection, orders, supply, combat and adaptive opponent are implemented.
+
+## Steps 06–12
+
+- [Native CI](https://github.com/undht/WorldWideWar/actions/runs/53158665035) passed Windows and Linux test suites, release builds, benchmarks and both directions of the save exchange.
+- [Windows playtest](https://github.com/undht/WorldWideWar/actions/runs/53158665046) passed classic and map flows, including orders, side changes, restart and reload. These scripted checks cannot establish whether a new player understands the interface.
+- [Movement and supply](docs/network.md) and [opponent trials](docs/opponent.md) document the rules. Adaptive won 25/40, split 5/20 as Alder and 20/20 as Veyra. The starting positions favor Veyra.
 
 ## Completed through Step 05
 

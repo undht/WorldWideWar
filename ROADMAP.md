@@ -20,13 +20,13 @@ First objective: command either side on a small, readable map and win a 72-hour 
 | 03 ✓ | Exchange a midgame save and replay trace between Windows and Linux CI jobs. | Both directions finish with matching canonical state. A tampered save is rejected. |
 | 04 ✓ | Add a repeatable headless benchmark and a separate 25,000-node synthetic workload. | Record CPU, build, seed, workload, median and p99 tick times. Keep synthetic results separate from gameplay. |
 | 05 ✓ | Define stable province IDs, terrain, neighbors, ownership and control in a small original scenario. | Validate 12 provinces. Reject duplicate IDs, broken links and unreachable objectives. Preserve legacy saves. |
-| 06 | Draw province boundaries and labels. Add camera pan, cursor-centered zoom and reset. | Verify screen-to-map round trips and inspect at 1280×720 and 1920×1080. |
-| 07 | Add hover, click selection and a province inspector. | Boundary clicks resolve consistently. UI clicks never issue map orders. Check labels without color. |
-| 08 | Let players choose either country. Display formations, owner and current controller. | Swap sides, restart and reload. Reject commands to enemy units. |
-| 09 | Add deterministic paths, movement previews and cancellation. | Tie paths resolve by ID. Test blocked paths and agreement between preview and arrival on unchanged terrain. |
-| 10 | Move depot capacity and delivery onto the graph. Show shortages and detour costs. | Cut and restore a junction. Verify conservation, fair allocation and a visible explanation. |
-| 11 | Resolve simultaneous arrivals, combat, retreat and town control. | Reverse unit iteration and compare outcomes. Explain each result from the combat log. |
-| 12 | Give the AI the same legal orders and visible information as the player. | Compare adaptive and fixed policies on paired seeds with sides swapped. Track losses, shortages and order churn. Preserve a losing case as a regression. |
+| 06 ✓ | Draw province boundaries and labels. Add camera pan, cursor-centered zoom and reset. | Verify screen-to-map round trips and inspect at 1280×720 and 1920×1080. |
+| 07 ✓ | Add hover, click selection and a province inspector. | Boundary clicks resolve consistently. UI clicks never issue map orders. Check labels without color. |
+| 08 ✓ | Let players choose either country. Display formations, owner and current controller. | Swap sides, restart and reload. Reject commands to enemy units. |
+| 09 ✓ | Add deterministic paths, movement previews and cancellation. | Tie paths resolve by ID. Test blocked paths and agreement between preview and arrival on unchanged terrain. |
+| 10 ✓ | Move depot capacity and delivery onto the graph. Show shortages and detour costs. | Cut and restore a junction. Verify conservation, fair allocation and a visible explanation. |
+| 11 ✓ | Resolve simultaneous arrivals, combat, retreat and town control. | Reverse unit iteration and compare outcomes. Explain each result from the combat log. |
+| 12 ✓ | Give the AI the same legal orders and visible information as the player. | Compare adaptive and fixed policies on paired seeds with sides swapped. Track losses, shortages and order churn. Preserve a losing case as a regression. |
 | 13 | Finish the tutorial and campaign summary. | Test whether a first-time player can diagnose and resolve a shortage within five minutes. Record observed results separately from developer tests. |
 
 ## Expansion sequence
