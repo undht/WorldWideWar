@@ -47,3 +47,18 @@ KESTREL_XVFB=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a python3 tools/map_timing.py t
 ```
 
 On Windows use `python tools/map_timing.py target/release/desktop.exe` with OpenGL available and other Kestrel windows closed. The hosted runner uses a private Mesa directory.
+
+### Windows and Linux comparison at `3c8f614`
+
+[Desktop run 53296064620](https://github.com/undht/WorldWideWar/actions/runs/53296064620) recorded 300 timed frames and 100 layer changes for each row. Values are milliseconds. Lower is faster.
+
+| Hosted runner | Provinces | Frame median | Frame p99 | Click median | Click p99 |
+|---|---:|---:|---:|---:|---:|
+| Linux | 12 | 16.36 | 20.07 | 49.07 | 53.55 |
+| Linux | 111 | 20.60 | 25.23 | 61.84 | 74.42 |
+| Windows | 12 | 42.71 | 50.70 | 128.38 | 139.58 |
+| Windows | 111 | 57.63 | 61.80 | 172.99 | 179.97 |
+
+The regional view added 5.16 ms to frame p99 on Linux and 11.11 ms on Windows. The corresponding click increases were 20.87 ms and 40.39 ms. The current frame draws the map before handling the toolbar, so the new layer first appears on the following frame. The timing includes that delay. Retest on hardware graphics before setting targets for player machines.
+
+In [native run 53296064591](https://github.com/undht/WorldWideWar/actions/runs/53296064591), the separate 25,000-node search took 7.69 ms on Linux and 10.01 ms on Windows. Both routes used 348 links.
