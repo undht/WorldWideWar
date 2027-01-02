@@ -3,8 +3,9 @@
 //! the exact same `DiplomacyAction`s available to a human player.
 use super::{
     ALLIANCE_COST, AirMissionKind, AirMissionOrder, AirZone, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL,
-    CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, END, PolicyKind,
-    REQUISITION_COST, SeaLaneId, TerritoryTerm, Theater, TradeGood, WAR_ECONOMY_COST,
+    CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, END, IntelView,
+    PolicyKind, RECON_COST_PC, REQUISITION_COST, SeaLaneId, TerritoryTerm, Theater, TradeGood,
+    WAR_ECONOMY_COST,
 };
 use crate::{
     industry::{IndustryOrder, Product},
@@ -14,7 +15,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Produce a deterministic sequence of legal commands for `actor` at the
-/// current hour using only public state (independent of unit vector order).
+/// current hour using only public state (and strictly `IntelView` in v7).
 pub fn decide(
     theater: &Theater,
     game: &DiplomaticCampaign,
@@ -22,6 +23,10 @@ pub fn decide(
 ) -> Vec<DiplomacyAction> {
     if game.hour >= END {
         return Vec::new();
+    }
+    if game.intel.is_some() {
+        let view = IntelView::from_campaign(theater, game, actor);
+        return decide_with_intel(theater, &view);
     }
     let Some(state) = game.country_state(actor) else {
         return Vec::new();
@@ -727,6 +732,467 @@ fn plan_military(
             if game.apply(theater, actor, act.clone()).is_ok() {
                 actions.push(act);
             }
+        }
+    }
+}
+
+/// Strictly observation-isolated AI decision entry point for v7 campaigns.
+/// Accepts ONLY `IntelView`, making hidden enemy movement, order, stock, or
+/// unwatched raider leaks structurally impossible.
+pub fn decide_with_intel(theater: &Theater, view: &IntelView) -> Vec<DiplomacyAction> {
+    if view.hour >= END {
+        return Vec::new();
+    }
+    let actor = view.viewer;
+    let mut actions = Vec::new();
+    let mut political = view.own_country.political;
+    let cur = &view.own_country;
+
+    // 1. Evaluate incoming peace proposals using only observed enemy strength.
+    for prop in &view.peace_proposals {
+        if prop.recipient != actor {
+            continue;
+        }
+        let accept = evaluate_peace_intel(view, prop);
+        actions.push(if accept {
+            DiplomacyAction::AcceptPeace { proposal: prop.id }
+        } else {
+            DiplomacyAction::RejectPeace { proposal: prop.id }
+        });
+    }
+
+    // 2. Evaluate incoming alliance proposals.
+    for prop in &view.alliance_proposals {
+        if prop.to != actor {
+            continue;
+        }
+        let accept = !view.embargoed(actor, prop.from)
+            && !view.at_war(actor, prop.from)
+            && (view.wars.is_empty()
+                || view
+                    .wars
+                    .values()
+                    .any(|w| w.contains(actor) && !w.opposing(actor, prop.from)));
+        actions.push(if accept {
+            DiplomacyAction::AcceptAlliance { proposal: prop.id }
+        } else {
+            DiplomacyAction::RejectAlliance { proposal: prop.id }
+        });
+    }
+
+    // 3. Evaluate incoming trade offers.
+    for offer in &view.trade_offers {
+        if offer.to != actor {
+            continue;
+        }
+        let my_give = view.good_stock(offer.want_good);
+        let my_want = view.good_stock(offer.give_good);
+        let fair = offer.want_amount <= offer.give_amount.saturating_mul(2)
+            && my_give >= offer.want_amount
+            && (my_want <= my_give || offer.give_amount >= offer.want_amount);
+        actions.push(if fair {
+            DiplomacyAction::AcceptTrade { offer: offer.id }
+        } else {
+            DiplomacyAction::RejectTrade { offer: offer.id }
+        });
+    }
+
+    // 4. Politics & domestic economy.
+    if !cur.war_economy && political >= WAR_ECONOMY_COST {
+        political -= WAR_ECONOMY_COST;
+        actions.push(DiplomacyAction::EnactPolicy(PolicyKind::WarEconomy));
+    } else if cur.requisition_cooldown == 0
+        && political >= REQUISITION_COST
+        && (cur.stock < 180 || (cur.industry.steel == 0 && cur.industry.cloth == 0))
+    {
+        political -= REQUISITION_COST;
+        actions.push(DiplomacyAction::EnactPolicy(
+            PolicyKind::RequisitionSupplies,
+        ));
+    }
+
+    let need = if cur.industry.rifles < cur.industry.kits {
+        Product::Rifles
+    } else {
+        Product::Kits
+    };
+    if cur.industry.rifles != cur.industry.kits && need != cur.industry.priority {
+        actions.push(DiplomacyAction::Industry(IndustryOrder::Prioritize(need)));
+    }
+    if cur.staff.research.is_none() {
+        let under_attack = view.wars.values().any(|w| w.defenders.contains(&actor));
+        let tech = if under_attack {
+            Technology::Works
+        } else {
+            Technology::Radios
+        };
+        if view.hour + tech.duration() < END {
+            actions.push(DiplomacyAction::Research(tech));
+        }
+    }
+
+    // 5. Proactive alliance proposal when at war alone (throttled every 12h).
+    let at_war_now = view.wars.values().any(|w| w.contains(actor));
+    if at_war_now
+        && view.hour.is_multiple_of(12)
+        && view.alliance_of(actor).is_none()
+        && political >= ALLIANCE_COST
+        && !view
+            .alliance_proposals
+            .iter()
+            .any(|p| p.from == actor || p.to == actor)
+        && let Some(candidate) = theater.countries().iter().map(|c| c.id).find(|&other| {
+            other != actor
+                && !view.at_war(actor, other)
+                && !view.embargoed(actor, other)
+                && view.alliance_of(other).is_none()
+        })
+    {
+        political -= ALLIANCE_COST;
+        actions.push(DiplomacyAction::ProposeAlliance { target: candidate });
+    }
+
+    // 6. Proactive peace proposal if leading a war with >=2 known occupied provinces.
+    if at_war_now {
+        for war in view
+            .wars
+            .values()
+            .filter(|w| w.leader_attacker == actor || w.leader_defender == actor)
+        {
+            if view
+                .peace_proposals
+                .iter()
+                .any(|p| p.war_id == war.id && p.proposer == actor)
+            {
+                continue;
+            }
+            let occupied_by_me: Vec<ProvinceId> = view
+                .occupied_known_in_war(war.id)
+                .into_iter()
+                .filter(|&(_, _, occ)| occ == actor)
+                .map(|(p, _, _)| p)
+                .collect();
+            if occupied_by_me.len() >= 2 && view.hour >= war.started_hour + 10 {
+                let target_enemy = if war.attackers.contains(&actor) {
+                    war.defenders.iter().next().copied()
+                } else {
+                    war.attackers.iter().next().copied()
+                };
+                if let Some(to) = target_enemy {
+                    let terms: Vec<_> = occupied_by_me
+                        .into_iter()
+                        .take(2)
+                        .map(|province| TerritoryTerm::Transfer {
+                            province,
+                            to: actor,
+                        })
+                        .collect();
+                    actions.push(DiplomacyAction::ProposePeace {
+                        war: war.id,
+                        to,
+                        terms,
+                        truce_hours: DEFAULT_TRUCE_HOURS,
+                    });
+                }
+            }
+        }
+    }
+
+    // 7. Reconnaissance sweep over the highest-priority dark enemy province when at war.
+    if at_war_now && political >= RECON_COST_PC && view.hour.is_multiple_of(3) {
+        let dark_enemy = theater.provinces().iter().map(|p| p.id).find(|&pid| {
+            !view.visible_provinces.contains(&pid)
+                && view
+                    .believed_controller(pid)
+                    .is_some_and(|c| view.at_war(actor, c))
+                && !view.active_recon.iter().any(|s| s.target == pid)
+        });
+        if let Some(target) = dark_enemy {
+            actions.push(DiplomacyAction::DeployRecon { target });
+        }
+    }
+
+    // 8. Maritime & air planning using strictly `view.observed_lane_threat` and
+    //    `view.observed_enemy_units`.
+    if let Some(mc) = &view.own_maritime {
+        plan_maritime_intel(theater, view, mc, at_war_now, &mut actions);
+    }
+
+    // 9. Coalition-aware military planning using strictly observed enemy positions
+    //    and legally shared allied plans / coalition focuses.
+    if at_war_now {
+        plan_military_intel(theater, view, &mut actions);
+    }
+
+    actions
+}
+
+fn evaluate_peace_intel(view: &IntelView, prop: &super::PeaceProposal) -> bool {
+    let actor = view.viewer;
+    let Some(war) = view.wars.get(&prop.war_id) else {
+        return false;
+    };
+    let my_side_strength: u32 = view
+        .my_units
+        .iter()
+        .chain(view.allied_units.iter())
+        .filter(|u| war.same_side(actor, u.owner))
+        .map(|u| u.strength)
+        .sum();
+    let enemy_strength: u32 = view
+        .enemy_estimated_strength
+        .iter()
+        .filter(|&(&c, _)| war.opposing(actor, c))
+        .map(|(_, &s)| s)
+        .sum();
+    let my_lost_provinces = view
+        .owners
+        .iter()
+        .filter(|&(p, &o)| o == actor && view.believed_controller(*p) != Some(actor))
+        .count();
+    let my_depot_lost = view.believed_controller(view.own_country.depot) != Some(actor);
+    let loses_territory = prop.terms.iter().any(
+        |t| matches!(t, TerritoryTerm::Transfer { province, .. } if view.owners.get(province) == Some(&actor)),
+    );
+    if !loses_territory {
+        return my_lost_provinces > 0 || my_side_strength <= enemy_strength + 15;
+    }
+    my_depot_lost
+        || my_side_strength < enemy_strength
+        || (my_lost_provinces >= 2 && my_side_strength <= enemy_strength + 10)
+}
+
+fn plan_maritime_intel(
+    theater: &Theater,
+    view: &IntelView,
+    mc: &super::MaritimeCountry,
+    at_war_now: bool,
+    actions: &mut Vec<DiplomacyAction>,
+) {
+    let actor = view.viewer;
+    let cs = &view.own_country;
+    if mc.convoys < 6 && cs.industry.steel >= CONVOY_BUILD_STEEL && cs.political >= CONVOY_BUILD_PC
+    {
+        actions.push(DiplomacyAction::BuildConvoys);
+    }
+    let can_afford_ops = cs.stock >= 100 && view.believed_controller(cs.depot) == Some(actor);
+    if !at_war_now || !can_afford_ops {
+        return;
+    }
+
+    // Own/allied supply sea lanes.
+    let mut my_sea_lanes: BTreeSet<SeaLaneId> = BTreeSet::new();
+    for u in view.my_units.iter().chain(view.allied_units.iter()) {
+        if u.strength == 0 {
+            continue;
+        }
+        for p in u.supply.path.windows(2) {
+            if let Some(lane) = theater.sea_lane_between(p[0], p[1]) {
+                my_sea_lanes.insert(lane.id);
+            }
+        }
+        if let Some(lane_id) = u.sea_transit {
+            my_sea_lanes.insert(lane_id);
+        }
+    }
+
+    // Enemy sea lanes inferred strictly from observed enemy positions & coastal control.
+    let mut enemy_sea_lanes: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    for u in &view.observed_enemy_units {
+        if !view.at_war(actor, u.owner) {
+            continue;
+        }
+        for lane in theater.sea_lanes() {
+            if lane.endpoints[0] == u.at || lane.endpoints[1] == u.at {
+                *enemy_sea_lanes.entry(lane.id).or_insert(0) += 2;
+            }
+        }
+    }
+
+    // Assign escorts strictly where threat was OBSERVED on our lanes.
+    let mut desired_escorts: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    let mut left_esc = mc.escorts;
+    for &lane_id in &my_sea_lanes {
+        if left_esc == 0 {
+            break;
+        }
+        let known_threat = view
+            .observed_lane_threat
+            .get(&lane_id)
+            .map_or(0, |&(t, _)| t);
+        if known_threat > 0 {
+            let want = known_threat.div_ceil(2).min(left_esc);
+            desired_escorts.insert(lane_id, want);
+            left_esc -= want;
+        }
+    }
+
+    let mut desired_raiders: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    let mut ranked_enemy: Vec<(u32, SeaLaneId)> =
+        enemy_sea_lanes.iter().map(|(&l, &s)| (s, l)).collect();
+    ranked_enemy.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut left_raid = mc.raiders;
+    for (_, lane_id) in &ranked_enemy {
+        if left_raid == 0 {
+            break;
+        }
+        let want = left_raid.min(2);
+        desired_raiders.insert(*lane_id, want);
+        left_raid -= want;
+    }
+
+    let mut escort_lanes: BTreeSet<SeaLaneId> = mc.escort_orders.keys().copied().collect();
+    escort_lanes.extend(desired_escorts.keys().copied());
+    for &lane in &escort_lanes {
+        let cur = mc.escort_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_escorts.get(&lane).copied().unwrap_or(0);
+        if want < cur {
+            actions.push(DiplomacyAction::AssignEscorts { lane, count: want });
+        }
+    }
+    for lane in escort_lanes {
+        let cur = mc.escort_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_escorts.get(&lane).copied().unwrap_or(0);
+        if want > cur {
+            actions.push(DiplomacyAction::AssignEscorts { lane, count: want });
+        }
+    }
+
+    let mut raider_lanes: BTreeSet<SeaLaneId> = mc.raider_orders.keys().copied().collect();
+    raider_lanes.extend(desired_raiders.keys().copied());
+    for &lane in &raider_lanes {
+        let cur = mc.raider_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_raiders.get(&lane).copied().unwrap_or(0);
+        if want < cur {
+            actions.push(DiplomacyAction::AssignRaiders { lane, count: want });
+        }
+    }
+    for lane in raider_lanes {
+        let cur = mc.raider_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_raiders.get(&lane).copied().unwrap_or(0);
+        if want > cur {
+            actions.push(DiplomacyAction::AssignRaiders { lane, count: want });
+        }
+    }
+}
+
+fn plan_military_intel(theater: &Theater, view: &IntelView, actions: &mut Vec<DiplomacyAction>) {
+    let actor = view.viewer;
+    let mut my_units: Vec<_> = view
+        .my_units
+        .iter()
+        .filter(|u| u.strength > 0)
+        .map(|u| (u.id, u.at, u.path.clone()))
+        .collect();
+    my_units.sort_unstable_by_key(|(id, _, _)| *id);
+
+    let relief_needed = my_units
+        .iter()
+        .filter_map(|&(uid, at, _)| {
+            let cut = view.relief_target(theater, at)?;
+            Some((uid, cut))
+        })
+        .min();
+
+    let mut assigned = BTreeSet::new();
+    let mut claimed_targets: BTreeSet<ProvinceId> = BTreeSet::new();
+
+    // Legally shared allied march targets: avoid duplicating undefended provinces.
+    let ally_targeted: BTreeSet<ProvinceId> = view
+        .allied_units
+        .iter()
+        .filter(|u| u.strength > 0)
+        .filter_map(|u| u.path.last().copied())
+        .collect();
+    let coalition_focuses: BTreeSet<ProvinceId> =
+        view.coalition_focuses.values().copied().collect();
+
+    if let Some((_, gap)) = relief_needed {
+        let already_relieving = my_units.iter().any(|(_, _, p)| p.contains(&gap));
+        if !already_relieving
+            && let Some((uid, _, _)) = my_units
+                .iter()
+                .filter(|(_, _, p)| p.is_empty())
+                .filter_map(|&(uid, at, _)| {
+                    let (_, eta) = view.preview_move(theater, uid, gap)?;
+                    let isolated = !view.observed_supply_connected(theater, at);
+                    (view.hour + eta <= END).then_some((isolated, eta, uid))
+                })
+                .min()
+                .map(|(_, _, uid)| (uid, (), ()))
+        {
+            actions.push(DiplomacyAction::Move {
+                unit: uid,
+                target: gap,
+            });
+            assigned.insert(uid);
+            claimed_targets.insert(gap);
+        }
+    }
+
+    let depot = view.own_country.depot;
+    let mut candidates: Vec<(ProvinceId, bool, u32, bool, bool)> = Vec::new();
+    for prov in theater.provinces() {
+        let id = prov.id;
+        let ctrl = view.believed_controller(id);
+        let hostile = match ctrl {
+            Some(c) => view.at_war(actor, c),
+            None => {
+                let owner = view.owners[&id];
+                view.at_war(actor, owner) || view.are_allied(actor, owner)
+            }
+        };
+        if !hostile {
+            continue;
+        }
+        let visible = view.visible_provinces.contains(&id);
+        let obs_enemy_str: u32 = view
+            .observed_enemy_units
+            .iter()
+            .filter(|u| u.at == id && view.at_war(actor, u.owner))
+            .map(|u| u.strength)
+            .sum();
+        let is_focus = coalition_focuses.contains(&id);
+        let ally_heading = ally_targeted.contains(&id);
+        candidates.push((id, visible, obs_enemy_str, is_focus, ally_heading));
+    }
+
+    for (uid, _, path) in my_units {
+        if !path.is_empty() || assigned.contains(&uid) {
+            continue;
+        }
+        let best = candidates
+            .iter()
+            .filter_map(
+                |&(target, visible, obs_enemy_str, is_focus, ally_heading)| {
+                    let (_, eta) = view.preview_move(theater, uid, target)?;
+                    if view.hour + eta > END {
+                        return None;
+                    }
+                    let already_claimed = claimed_targets.contains(&target);
+                    let prio = if target == depot {
+                        0
+                    } else if view.owners[&target] == actor {
+                        1
+                    } else if ally_heading && obs_enemy_str == 0 {
+                        // An ally is already advancing on this undefended province: cover elsewhere!
+                        6
+                    } else if already_claimed {
+                        5
+                    } else if visible && (obs_enemy_str == 0 || is_focus) {
+                        2
+                    } else if visible {
+                        3
+                    } else {
+                        4
+                    };
+                    Some((prio, eta, target))
+                },
+            )
+            .min();
+        if let Some((_, _, target)) = best {
+            actions.push(DiplomacyAction::Move { unit: uid, target });
+            claimed_targets.insert(target);
         }
     }
 }

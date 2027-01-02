@@ -262,7 +262,33 @@ function Test-Map {
         throw 'Skerry Strait v6 reload changed the campaign'
     }
     Write-Host 'Skerry Strait passed. Convoys, escorts, Air & Naval modal and v6 reload verified.'
-    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72, Three Valleys and Skerry Strait.'
+
+    Invoke-Click 1186 684 # Back to Three Valleys
+    Invoke-Click 833 613  # Enable Intel & Fog [I]
+    $save = Join-Path $outDir 'www-three-valleys-intel-v7.json'
+    $iv = Read-Campaign
+    if ($iv.version -ne 7 -or $null -eq $iv.intel) {
+        throw 'Wrong Three Valleys Intel v7 start'
+    }
+    Save-View 'intel-fog-start'
+    Invoke-Click 833 613  # Open Intel & Coalition [I]
+    Invoke-Click 247 348  # Scout first dark province
+    Invoke-Click 247 539  # Set coalition focus on selected province
+    Save-View 'intel-coalition-modal'
+    Invoke-Click 1106 78  # Close Intel modal
+    $ivOrd = Read-Campaign
+    if ($ivOrd.intel.countries.'1'.recon_sweeps_run -ne 1) {
+        throw 'Intel recon sweep failed'
+    }
+    $v7Snapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35 # Restart
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $v7Snapshot) {
+        throw 'Intel v7 reload changed the campaign'
+    }
+    Write-Host 'Intel & Fog (v7) passed. Recon sweep, coalition focus and v7 reload verified.'
+    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72, Three Valleys, Skerry Strait and Intel v7.'
 }
 
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)

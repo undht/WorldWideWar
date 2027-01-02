@@ -3,8 +3,9 @@
 use super::{
     ALLIANCE_COST, AgreementId, AirMissionKind, AirMissionOrder, AirZone, AllianceId,
     CONVOY_BUILD_COUNT, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, CountryId, DiplomaticCampaign,
-    EMBARGO_COST, END, LEAVE_ALLIANCE_COST, OfferId, ProposalId, REQUISITION_COOLDOWN,
-    REQUISITION_COST, SeaLaneId, Theater, UnitId, WAR_COST, WAR_ECONOMY_COST, WarId,
+    EMBARGO_COST, END, LEAVE_ALLIANCE_COST, OfferId, ProposalId, RECON_COST_PC,
+    RECON_DURATION_HOURS, REQUISITION_COOLDOWN, REQUISITION_COST, ReconSweep, SeaLaneId, Theater,
+    UnitId, WAR_COST, WAR_ECONOMY_COST, WarId,
 };
 use crate::{
     industry::IndustryOrder,
@@ -126,6 +127,12 @@ pub enum DiplomacyAction {
         wings: u32,
     },
     BuildConvoys,
+    DeployRecon {
+        target: ProvinceId,
+    },
+    SetCoalitionFocus {
+        target: Option<ProvinceId>,
+    },
 }
 
 impl DiplomacyAction {
@@ -155,7 +162,9 @@ impl DiplomacyAction {
             | Self::BuildConvoys => 15,
             Self::AssignEscorts { .. }
             | Self::AssignRaiders { .. }
-            | Self::AssignAirMission { .. } => 16,
+            | Self::AssignAirMission { .. }
+            | Self::DeployRecon { .. }
+            | Self::SetCoalitionFocus { .. } => 16,
             Self::CancelMove { .. } => 17,
             Self::Move { .. } => 18,
         }
@@ -193,6 +202,7 @@ impl DiplomacyAction {
                     AirMissionKind::AirSuperiority => 3,
                     AirMissionKind::Interdiction => 4,
                     AirMissionKind::CloseAirSupport => 5,
+                    AirMissionKind::Recon => 6,
                 };
                 let zone_key = match zone {
                     AirZone::Province(p) => p.0.saturating_mul(2),
@@ -200,6 +210,8 @@ impl DiplomacyAction {
                 };
                 (kind_rank, zone_key.saturating_mul(100) + wings)
             }
+            Self::DeployRecon { target } => (7, target.0),
+            Self::SetCoalitionFocus { target } => (8, target.map_or(0, |p| p.0)),
             Self::CancelMove { unit } => (unit.0, 0),
             Self::Move { unit, target } => (unit.0, target.0),
         }
@@ -639,6 +651,10 @@ impl DiplomaticCampaign {
                 self.assign_air_mission(theater, actor, zone, kind, wings)?
             }
             DiplomacyAction::BuildConvoys => self.build_convoys(theater, actor)?,
+            DiplomacyAction::DeployRecon { target } => self.deploy_recon(theater, actor, target)?,
+            DiplomacyAction::SetCoalitionFocus { target } => {
+                self.set_coalition_focus(theater, actor, target)?
+            }
         }
         self.orders.push(RecordedAction {
             hour: self.hour,
@@ -891,6 +907,7 @@ impl DiplomaticCampaign {
             Self::country_name(theater, prop.from),
             Self::country_name(theater, prop.to)
         ));
+        self.refresh_intel(theater);
         Ok(())
     }
 
@@ -932,6 +949,7 @@ impl DiplomaticCampaign {
             self.alliances.remove(&aid);
         }
         self.displace_illegal_units(theater);
+        self.refresh_intel(theater);
         self.messages.push(format!(
             "H{} · {} left its alliance",
             self.hour,
@@ -1408,6 +1426,7 @@ impl DiplomaticCampaign {
         });
         // 5. Displace any troops stranded on now-neutral or returned soil.
         self.displace_illegal_units(theater);
+        self.refresh_intel(theater);
         self.messages.push(format!(
             "H{} · Peace signed ending {} (truce until H{})",
             self.hour, war.name, truce_until
@@ -1580,6 +1599,83 @@ impl DiplomaticCampaign {
             self.hour,
             Self::country_name(theater, actor)
         ));
+        Ok(())
+    }
+
+    fn deploy_recon(
+        &mut self,
+        theater: &Theater,
+        actor: CountryId,
+        target: ProvinceId,
+    ) -> Result<(), String> {
+        if self.intel.is_none() {
+            return Err("Intelligence & fog of war are not active in this campaign".into());
+        }
+        let prov_name = theater
+            .province(target)
+            .ok_or("Unknown recon target province")?
+            .name
+            .clone();
+        if self.countries[&actor].political < RECON_COST_PC {
+            return Err(format!("Requires {RECON_COST_PC} political capital"));
+        }
+        self.countries.get_mut(&actor).unwrap().political -= RECON_COST_PC;
+        let expires_hour = self.hour + RECON_DURATION_HOURS;
+        let ci = self
+            .intel
+            .as_mut()
+            .unwrap()
+            .countries
+            .get_mut(&actor)
+            .unwrap();
+        if let Some(existing) = ci.recon_sweeps.iter_mut().find(|s| s.target == target) {
+            existing.expires_hour = existing.expires_hour.max(expires_hour);
+        } else {
+            ci.recon_sweeps.push(ReconSweep {
+                target,
+                expires_hour,
+            });
+            ci.recon_sweeps.sort_by_key(|s| (s.target, s.expires_hour));
+        }
+        ci.recon_sweeps_run += 1;
+        self.refresh_intel(theater);
+        self.messages.push(format!(
+            "H{} · {} deployed recon sweep over {prov_name} (until H{expires_hour})",
+            self.hour,
+            Self::country_name(theater, actor)
+        ));
+        Ok(())
+    }
+
+    fn set_coalition_focus(
+        &mut self,
+        theater: &Theater,
+        actor: CountryId,
+        target: Option<ProvinceId>,
+    ) -> Result<(), String> {
+        if self.intel.is_none() {
+            return Err("Coalition planning requires Intel mode (v7)".into());
+        }
+        if let Some(p) = target
+            && theater.province(p).is_none()
+        {
+            return Err("Unknown coalition focus province".into());
+        }
+        self.intel
+            .as_mut()
+            .unwrap()
+            .countries
+            .get_mut(&actor)
+            .unwrap()
+            .coalition_focus = target;
+        if let Some(p) = target {
+            let pname = theater.province(p).unwrap().name.as_str();
+            self.messages.push(format!(
+                "H{} · {} shared coalition focus: {pname}",
+                self.hour,
+                Self::country_name(theater, actor)
+            ));
+        }
         Ok(())
     }
 }

@@ -502,13 +502,14 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     let sel_zone = d.air_zone.unwrap_or(AirZone::Province(d.target));
     text(&f.bold, "2. MISSION TYPE", 734., 336., 12, BRASS);
     for (i, (kind, lbl, ok)) in [
-        (AirMissionKind::AirSuperiority, "Air Sup (+2)", true),
-        (AirMissionKind::Interdiction, "Interdict (-3)", true),
+        (AirMissionKind::AirSuperiority, "Air Sup", true),
+        (AirMissionKind::Interdiction, "Interdict", true),
         (
             AirMissionKind::CloseAirSupport,
             "CAS (+3)",
             matches!(sel_zone, AirZone::Province(_)),
         ),
+        (AirMissionKind::Recon, "Recon", true),
     ]
     .into_iter()
     .enumerate()
@@ -516,7 +517,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         if action_btn(
             f,
             m,
-            Rect::new(734. + i as f32 * 142., 346., 134., 32.),
+            Rect::new(734. + i as f32 * 106., 346., 100., 32.),
             lbl,
             ok,
             d.air_kind == kind,

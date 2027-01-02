@@ -1,6 +1,6 @@
 # Windows and Linux save exchange
 
-Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses six seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
+Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses seven seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
 
 | Scenario | Save | Check |
 |---|---|---|
@@ -10,10 +10,11 @@ Run `cargo test --locked --test exchange -- --nocapture` for the local check. It
 | Local operations (v4) | `front-v4.json` | At H26 the lead at Kestrel has been cut off for four hours and the reserve is waiting. The replay commits the reserve, stops both and rejects an edited isolation count. |
 | Three Valleys diplomacy (v5) | `diplomacy-v5.json` | At H26 Alder has enacted War Economy, allied with Barrow, fought Corva and occupies Corva-owned Redvale. Replay settles the transfer at H30, unites all three countries in one alliance at H45, and rejects edited legal ownership. |
 | Skerry Strait maritime & air (v6) | `maritime-v6.json` | At H26 Alder holds an amphibious beachhead on Corva-owned Red Shore under naval raiding and air interdiction, with built convoys, naval escorts, air superiority and CAS active. Replay verifies H0–H72 parity through battle and peace settlement and rejects edited escort cost. |
+| Three Valleys Intel & Coalition (v7) | `intel-v7.json` | At H26 Alder and Barrow share sight over Southwall with an active recon sweep and coalition focus. Replay verifies H0–H72 parity through settlement and rejects a tampered coalition focus. |
 
-Native build jobs set `KESTREL_EXCHANGE=export` and upload all six saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json`, `diplomacy-v5-trace.json` and `maritime-v6-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
+Native build jobs set `KESTREL_EXCHANGE=export` and upload all seven saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json`, `diplomacy-v5-trace.json`, `maritime-v6-trace.json` and `intel-v7-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
 
-Verification checks the producer and commands, simulates all six campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
+Verification checks the producer and commands, simulates all seven campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
 
 The original v1 exchange passed both ways in [run 53155082444](https://github.com/undht/WorldWideWar/actions/runs/53155082444) at 6f798f5. A local pass alone only covers one operating system.
 
@@ -63,4 +64,12 @@ Naval escort assignments, naval raider assignments, air mission orders (`Interdi
 7. Execute active trade agreements across land links and open sea lanes.
 8. Run per-country industry, replacements, staff research, political capital income and cooldowns, then advance `hour` and expire truces.
 
+## Rules for v7 (intelligence, fog of war and coalition planning)
 
+Campaigns created with `DiplomaticCampaign::new_intel` use version `7` (`intel: Some(IntelState)`), supporting both land theaters (`Three Valleys`, `www-three-valleys-intel-v7.json`) and maritime theaters (`Skerry Strait`, `maritime: Some(...)`). Standard `v5` (`intel: None`), `v6` (`intel: None`) and earlier `v1`–`v4` formats remain byte-compatible and untouched.
+
+In `v7`, every country maintains its own persistent observation record (`CountryIntel`): last observed province controllers, last observed enemy unit positions and strengths (strictly omitting `path`, `remaining`, `sea_transit`, `supply`, and `isolated`), active reconnaissance sweeps (`DeployRecon`, `2` PC, `3`h duration covering the target province and its immediate neighbors), experienced sea-lane interdiction (updated only when a country or ally patrols, uses, or flies non-Storm air over that lane), and a free shared strategic objective (`SetCoalitionFocus`).
+
+An `IntelView` struct strictly separates observable data from the authoritative `DiplomaticCampaign` state. The AI (`ai::decide_with_intel`) receives only `(theater, &IntelView)`, guaranteeing at compile time that hidden enemy movements, secret march orders, unseen stocks, and unwatched naval raiders cannot influence decisions until legally observed via own borders/units, allied shared sight, combat contact, `DeployRecon`, or non-Storm `AirMissionKind::Recon`.
+
+Observations refresh at scenario start, immediately after `DeployRecon`, `AcceptAlliance`, and `LeaveAlliance`, and inside each `v7` tick after movement, after maritime/air operations (including sea-lane encounters and air recon), and after combat (recording `SightSource::Combat`), expiring finished recon sweeps when `hour` advances. The loader replays all `v7` commands deterministically and rejects any tampered `observed_units`, `observed_controllers`, `recon_sweeps`, or `coalition_focus`.

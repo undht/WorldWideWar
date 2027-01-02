@@ -1,6 +1,7 @@
 mod diplomacy_panel;
 mod geometry;
 mod industry;
+mod intel_panel;
 mod map;
 mod maritime_panel;
 mod operations;
@@ -372,6 +373,7 @@ fn campaign_frame(
 enum Mode {
     Kestrel,
     ThreeValleys,
+    ThreeValleysIntel,
     SkerryStrait,
 }
 
@@ -396,10 +398,15 @@ pub async fn run() {
     let skerry_atlas = Atlas::from_sites(&skerry_sites);
 
     let mut campaigns = [Desk::new(&w), Desk::new(&region)];
-    let mut tv_desk = theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-v5.json");
-    let mut skerry_desk = theater_ui::TheaterDesk::new(&skerry, "www-skerry-strait-v6.json");
+    let mut tv_desk =
+        theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-v5.json", false);
+    let mut tv_intel_desk =
+        theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-intel-v7.json", true);
+    let mut skerry_desk = theater_ui::TheaterDesk::new(&skerry, "www-skerry-strait-v6.json", false);
     let mut active = usize::from(super::flag("--region"));
-    let mut mode = if super::flag("--maritime") || super::flag("--skerry") {
+    let mut mode = if super::flag("--intel") || super::flag("--fog") {
+        Mode::ThreeValleysIntel
+    } else if super::flag("--maritime") || super::flag("--skerry") {
         Mode::SkerryStrait
     } else if super::flag("--diplomacy") || super::flag("--three-valleys") {
         Mode::ThreeValleys
@@ -423,6 +430,7 @@ pub async fn run() {
         if screen != size {
             campaigns[active].cam.resize(VIEW);
             tv_desk.cam.resize(VIEW);
+            tv_intel_desk.cam.resize(VIEW);
             skerry_desk.cam.resize(VIEW);
             screen = size;
         }
@@ -447,8 +455,43 @@ pub async fn run() {
                     mode = Mode::Kestrel;
                     campaigns[active]
                         .notify("Returned to Kestrel Crossing. Three Valleys is paused.");
+                } else if tv_desk.switch_intel {
+                    tv_desk.switch_intel = false;
+                    mode = Mode::ThreeValleysIntel;
+                    tv_intel_desk.notify(
+                        "Intel & Fog (v7). Open Intel [I] for recon sweeps & coalition focus.",
+                    );
                 } else if tv_desk.switch_theater {
                     tv_desk.switch_theater = false;
+                    mode = Mode::SkerryStrait;
+                    skerry_desk.notify(
+                        "Skerry Strait (v6). Open Air & Naval [N] for escorts, raiders & CAS.",
+                    );
+                }
+            }
+            Mode::ThreeValleysIntel => {
+                if get_time() >= tv_intel_desk.notice {
+                    tv_intel_desk.switch = None;
+                }
+                theater_ui::frame(
+                    &three_valleys,
+                    &tv_atlas,
+                    &mut tv_intel_desk,
+                    &fonts,
+                    &paper,
+                    mouse,
+                );
+                if tv_intel_desk.exit_to_kestrel {
+                    tv_intel_desk.exit_to_kestrel = false;
+                    mode = Mode::Kestrel;
+                    campaigns[active]
+                        .notify("Returned to Kestrel Crossing. Three Valleys Intel is paused.");
+                } else if tv_intel_desk.switch_intel {
+                    tv_intel_desk.switch_intel = false;
+                    mode = Mode::ThreeValleys;
+                    tv_desk.notify("Three Valleys (v5 standard). Intel & Fog paused.");
+                } else if tv_intel_desk.switch_theater {
+                    tv_intel_desk.switch_theater = false;
                     mode = Mode::SkerryStrait;
                     skerry_desk.notify(
                         "Skerry Strait (v6). Open Air & Naval [N] for escorts, raiders & CAS.",

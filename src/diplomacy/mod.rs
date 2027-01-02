@@ -1,8 +1,10 @@
-//! Multi-country politics, trade, diplomacy, occupation, peace (v5) and
-//! air/naval/amphibious maritime operations (v6).
+//! Multi-country politics, trade, diplomacy, occupation, peace (v5),
+//! air/naval/amphibious maritime operations (v6), and intelligence, fog of war
+//! and coalition planning (v7).
 //! Coexists alongside v1 classic and v2–v4 two-country Kestrel campaigns.
 mod actions;
 pub mod ai;
+mod intel;
 mod maritime;
 mod scenario;
 mod sim;
@@ -10,6 +12,10 @@ mod sim;
 pub use actions::{
     Alliance, AllianceProposal, DiplomacyAction, DiplomacyBattle, PeaceProposal, PolicyKind,
     RecordedAction, TerritoryTerm, TradeAgreement, TradeGood, TradeOffer, Treaty, Truce, War,
+};
+pub use intel::{
+    CountryIntel, IntelState, IntelView, ObservedUnit, RECON_COST_PC, RECON_DURATION_HOURS,
+    ReconSweep, SightSource, VERSION_INTEL,
 };
 pub use maritime::{
     AIR_WING_COST_STOCK, AMPHIBIOUS_PENALTY, AirMissionKind, AirMissionOrder, AirZone,
@@ -164,10 +170,22 @@ pub struct DiplomaticCampaign {
     pub orders: Vec<RecordedAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maritime: Option<MaritimeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intel: Option<IntelState>,
 }
 
 impl DiplomaticCampaign {
     pub fn new(theater: &Theater, seed: u32, player: CountryId) -> Self {
+        Self::build(theater, seed, player, false)
+    }
+
+    /// Create a v7 campaign with fog of war, reconnaissance, allied shared
+    /// sight, and coalition target coordination enabled.
+    pub fn new_intel(theater: &Theater, seed: u32, player: CountryId) -> Self {
+        Self::build(theater, seed, player, true)
+    }
+
+    fn build(theater: &Theater, seed: u32, player: CountryId, enable_intel: bool) -> Self {
         assert!(
             theater.country(player).is_some(),
             "player country {:?} not in theater",
@@ -235,12 +253,15 @@ impl DiplomaticCampaign {
             .collect();
 
         let has_maritime = theater.has_maritime();
+        let version = if enable_intel {
+            VERSION_INTEL
+        } else if has_maritime {
+            VERSION_MARITIME
+        } else {
+            VERSION
+        };
         let mut game = Self {
-            version: if has_maritime {
-                VERSION_MARITIME
-            } else {
-                VERSION
-            },
+            version,
             scenario: theater.name().to_owned(),
             player,
             seed,
@@ -263,6 +284,7 @@ impl DiplomaticCampaign {
             next_id: 1,
             orders: Vec::new(),
             maritime: has_maritime.then(|| MaritimeState::from_theater(theater)),
+            intel: enable_intel.then(|| IntelState::from_theater(theater)),
         };
         for &[a, b] in theater.initial_wars() {
             let war_id = WarId(game.alloc_id());
@@ -287,23 +309,30 @@ impl DiplomaticCampaign {
                 u.supply = delivery.clone();
             }
         }
+        if enable_intel {
+            game.refresh_intel(theater);
+        }
         game
     }
 
     pub fn encode(&self) -> String {
-        serde_json::to_string(self).expect("serializable v5/v6 campaign")
+        serde_json::to_string(self).expect("serializable v5/v6/v7 campaign")
     }
 
-    /// Rebuild strictly from the validated v5/v6 command journal and verify full
-    /// state equality to reject tampered ownership, stocks, treaties, convoys or counters.
+    /// Rebuild strictly from the validated v5/v6/v7 command journal and verify full
+    /// state equality to reject tampered ownership, stocks, treaties, convoys,
+    /// observations, recon sweeps, coalition focuses or counters.
     pub fn load(theater: &Theater, input: &str) -> Option<Self> {
         let saved: Self = serde_json::from_str(input).ok()?;
-        let expected_version = if theater.has_maritime() {
+        let base_version = if theater.has_maritime() {
             VERSION_MARITIME
         } else {
             VERSION
         };
-        if saved.version != expected_version
+        let is_intel = saved.version == VERSION_INTEL;
+        let version_ok = saved.version == base_version || is_intel;
+        if !version_ok
+            || saved.intel.is_some() != is_intel
             || saved.maritime.is_some() != theater.has_maritime()
             || saved.hour > END
             || saved.scenario != theater.name()
@@ -311,7 +340,11 @@ impl DiplomaticCampaign {
         {
             return None;
         }
-        let mut replay = Self::new(theater, saved.seed, saved.player);
+        let mut replay = if is_intel {
+            Self::new_intel(theater, saved.seed, saved.player)
+        } else {
+            Self::new(theater, saved.seed, saved.player)
+        };
         let mut journal = saved.orders.iter().peekable();
         for h in 0..=saved.hour {
             while journal.peek().is_some_and(|rec| rec.hour == h) {

@@ -1,12 +1,14 @@
 //! Data-driven multi-country desktop view for v5 diplomacy campaigns
-//! (Three Valleys) and v6 maritime/air campaigns (Skerry Strait).
+//! (Three Valleys), v6 maritime/air campaigns (Skerry Strait), and v7
+//! intelligence/fog-of-war/coalition campaigns.
 use super::diplomacy_panel;
+use super::intel_panel;
 use super::maritime_panel;
 use super::*;
 use frontier::{
     diplomacy::{
-        AirMissionKind, AirZone, CountryId, DiplomacyAction, DiplomaticCampaign, END, Theater,
-        TradeGood, UnitId, ai,
+        AirMissionKind, AirZone, CountryId, DiplomacyAction, DiplomaticCampaign, END, IntelView,
+        Theater, TradeGood, UnitId, ai,
     },
     industry::{IndustryOrder, Product},
     network::{self, Delivery, Weather},
@@ -20,6 +22,7 @@ pub(super) enum TheaterMenu {
     None,
     Diplomacy,
     Maritime,
+    Intel,
     Industry,
     Staff,
 }
@@ -38,6 +41,7 @@ pub(super) struct TheaterDesk {
     pub supply: bool,
     pub exit_to_kestrel: bool,
     pub switch_theater: bool,
+    pub switch_intel: bool,
     pub game: DiplomaticCampaign,
     pub cam: Camera,
     pub unit: UnitId,
@@ -65,7 +69,7 @@ pub(super) struct TheaterDesk {
 }
 
 impl TheaterDesk {
-    pub(super) fn new(t: &Theater, save_file: &str) -> Self {
+    pub(super) fn new(t: &Theater, save_file: &str, enable_intel: bool) -> Self {
         let player = t.countries()[0].id;
         let partner = t.countries()[1].id;
         let unit = t
@@ -83,7 +87,14 @@ impl TheaterDesk {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(save_file);
-        let note = if t.has_maritime() {
+        let game = if enable_intel {
+            DiplomaticCampaign::new_intel(t, 4, player)
+        } else {
+            DiplomaticCampaign::new(t, 4, player)
+        };
+        let note = if enable_intel {
+            "Intel & Fog (v7): open Intel [I] for recon sweeps & coalition focus."
+        } else if t.has_maritime() {
             "Skerry Strait: open Air & Naval [N] for escorts, raiders & air wings, or Diplomacy [D]."
         } else {
             "Three Valleys: open Diplomacy [D] to ally, trade, fight and settle peace."
@@ -95,7 +106,8 @@ impl TheaterDesk {
             supply: false,
             exit_to_kestrel: false,
             switch_theater: false,
-            game: DiplomaticCampaign::new(t, 4, player),
+            switch_intel: false,
+            game,
             cam: Camera::new(VIEW),
             unit,
             target,
@@ -144,7 +156,12 @@ impl TheaterDesk {
     }
 
     fn restart(&mut self, t: &Theater, side: CountryId) {
-        self.replace(t, DiplomaticCampaign::new(t, self.game.seed, side));
+        let fresh = if self.game.intel.is_some() {
+            DiplomaticCampaign::new_intel(t, self.game.seed, side)
+        } else {
+            DiplomaticCampaign::new(t, self.game.seed, side)
+        };
+        self.replace(t, fresh);
         let name = t.country(side).map_or("?", |c| c.name.as_str());
         self.notify(format!(
             "Commanding {name}. Open Diplomacy [D] to negotiate alliances, trade or war."
@@ -267,6 +284,8 @@ impl TheaterDesk {
     }
 }
 
+const INTEL_BTN: Rect = Rect::new(738., 596., 190., 34.);
+
 pub(super) fn frame(
     t: &Theater,
     a: &Atlas,
@@ -277,7 +296,12 @@ pub(super) fn frame(
 ) {
     let menu = d.menu;
     let modal = d.summary || menu != TheaterMenu::None;
-    let hovered = if modal { None } else { d.pointer(a, mouse) };
+    let on_intel_btn = !t.has_maritime() && INTEL_BTN.contains(mouse);
+    let hovered = if modal || on_intel_btn {
+        None
+    } else {
+        d.pointer(a, mouse)
+    };
     let supply = d.game.forecast(t);
     let preview = d.game.preview_move(t, d.game.player, d.unit, d.target).ok();
     draw_map(t, a, d, fonts, paper, hovered, &supply, preview.as_ref());
@@ -286,6 +310,7 @@ pub(super) fn frame(
     match menu {
         TheaterMenu::Diplomacy => diplomacy_panel::draw(t, d, fonts, mouse),
         TheaterMenu::Maritime => maritime_panel::draw(t, d, fonts, mouse),
+        TheaterMenu::Intel => intel_panel::draw(t, d, fonts, mouse),
         TheaterMenu::Industry => draw_industry(t, d, fonts, mouse),
         TheaterMenu::Staff => draw_staff(t, d, fonts, mouse),
         TheaterMenu::None if modal => draw_summary(t, d, fonts, mouse),
@@ -349,11 +374,22 @@ fn draw_map(
     let view = visible(cam);
     let shown = || a.cells.iter().filter(|c| view.overlaps(&c.bounds));
     let g = &d.game;
+    let intel_view = g
+        .intel
+        .as_ref()
+        .map(|_| IntelView::from_campaign(t, g, g.player));
+    let eff_ctrl = |id: ProvinceId| -> Option<CountryId> {
+        if let Some(iv) = &intel_view {
+            iv.believed_controller(id)
+        } else {
+            g.controller(id)
+        }
+    };
 
     // 1. Province fills: legal owner color, plus inset occupier polygon when occupied!
     for cell in shown() {
         let legal_owner = g.owner(cell.id);
-        let ctrl = g.controller(cell.id);
+        let ctrl = eff_ctrl(cell.id);
         let base = if d.terrain {
             terrain_color(t.province(cell.id).unwrap().terrain)
         } else {
@@ -400,6 +436,15 @@ fn draw_map(
                 if crosses_view(ip, iq) {
                     line(ip, iq, 2.2, ring_col);
                 }
+            }
+        }
+        // Fog of war overlay for unobserved provinces in v7 Intel mode.
+        if let Some(iv) = &intel_view
+            && !iv.visible_provinces.contains(&cell.id)
+        {
+            let fog = Color::new(0.06, 0.11, 0.14, 0.46);
+            for &[x, y, z] in &cell.triangles {
+                draw_triangle(proj(x), proj(y), proj(z), fog);
             }
         }
     }
@@ -616,14 +661,14 @@ fn draw_map(
         center(&f.bold, &label, p.x, p.y + 4., 12, tint);
     }
 
-    let mut badges = Vec::new();
+    let mut badges: Vec<(Vec2, UnitId, CountryId, bool, bool, Option<u32>)> = Vec::new();
     for cell in &a.cells {
         let id = cell.id;
         let p = cam.project(cell.center);
         if p.x < -120. || p.x > 1060. || p.y < 0. || p.y > 720. {
             continue;
         }
-        let ctrl = g.controller(id);
+        let ctrl = eff_ctrl(id);
         let marker_col = ctrl
             .and_then(|c| t.country(c))
             .map_or(0x805922, |c| c.marker);
@@ -636,6 +681,22 @@ fn draw_map(
         }
         if is_port {
             draw_circle_lines(p.x, p.y, 10.5, 2., color(0x68b8e3));
+        }
+        if let Some(iv) = &intel_view {
+            if iv.active_recon.iter().any(|s| s.target == id) {
+                draw_circle_lines(p.x, p.y, 19., 2.2, color(0x98c9ed));
+            }
+            if iv.coalition_focuses.values().any(|&f| f == id) {
+                let d_pts = [
+                    vec2(p.x, p.y - 16.),
+                    vec2(p.x + 16., p.y),
+                    vec2(p.x, p.y + 16.),
+                    vec2(p.x - 16., p.y),
+                ];
+                for i in 0..4 {
+                    line(d_pts[i], d_pts[(i + 1) % 4], 2.2, BRASS);
+                }
+            }
         }
         if is_depot {
             fill(Rect::new(p.x - 8., p.y - 8., 16., 16.), INK);
@@ -658,25 +719,41 @@ fn draw_map(
             center(&f.bold, &tag, tr.x + tr.w / 2., tr.y + 12., 11, LIGHT);
         }
 
-        let here: Vec<_> = g
-            .units
-            .iter()
-            .filter(|u| u.at == id && u.strength > 0)
-            .collect();
+        let here: Vec<(UnitId, CountryId, bool, Option<u32>)> = if let Some(iv) = &intel_view {
+            let mut list: Vec<_> = iv
+                .my_units
+                .iter()
+                .chain(iv.allied_units.iter())
+                .filter(|u| u.at == id && u.strength > 0)
+                .map(|u| (u.id, u.owner, false, None))
+                .collect();
+            let stale = !iv.visible_provinces.contains(&id);
+            for u in iv.observed_enemy_units.iter().filter(|u| u.at == id) {
+                list.push((u.id, u.owner, stale, stale.then_some(u.seen_hour)));
+            }
+            list.sort_unstable_by_key(|x| x.0);
+            list
+        } else {
+            g.units
+                .iter()
+                .filter(|u| u.at == id && u.strength > 0)
+                .map(|u| (u.id, u.owner, false, None))
+                .collect()
+        };
         if !here.is_empty() {
             let columns = here.len().min(2) as f32;
-            for (i, u) in here.into_iter().enumerate() {
+            for (i, (uid, owner, stale, seen_h)) in here.into_iter().enumerate() {
                 let q = p + vec2(
                     (i % 2) as f32 * 53. - (columns - 1.) * 26.5,
                     28. + (i / 2) as f32 * 29.,
                 );
                 occupied.push(Rect::new(q.x - 25., q.y - 14., 50., 28.));
-                badges.push((q, u.id, u.owner, u.id == d.unit));
+                badges.push((q, uid, owner, uid == d.unit, stale, seen_h));
             }
         }
     }
 
-    // Province labels (explicitly tag occupied provinces without relying on color alone).
+    // Province labels (explicitly tag occupied and fogged provinces without relying on color alone).
     for cell in &a.cells {
         let id = cell.id;
         let p = cam.project(cell.center);
@@ -685,8 +762,13 @@ fn draw_map(
         }
         let prov = t.province(id).unwrap();
         let owner = g.owner(id);
-        let ctrl = g.controller(id);
-        let tag = if ctrl != Some(owner) {
+        let ctrl = eff_ctrl(id);
+        let is_fog = intel_view
+            .as_ref()
+            .is_some_and(|iv| !iv.visible_provinces.contains(&id));
+        let tag = if is_fog {
+            format!("{} [?]", prov.name)
+        } else if ctrl != Some(owner) {
             match ctrl.and_then(|c| t.country(c)) {
                 Some(occ) => format!("{} [OCC {}]", prov.name, occ.code),
                 None => format!("{} [!]", prov.name),
@@ -703,7 +785,16 @@ fn draw_map(
             continue;
         }
         occupied.push(r);
-        fill(r, if id == d.target { INK } else { 0xf6ecd4 });
+        fill(
+            r,
+            if id == d.target {
+                INK
+            } else if is_fog {
+                0x2b3c42
+            } else {
+                0xf6ecd4
+            },
+        );
         outline(r, 1.5, INK);
         center(
             &f.bold,
@@ -711,43 +802,72 @@ fn draw_map(
             p.x,
             p.y - 19.,
             13,
-            if id == d.target { BRASS } else { INK },
+            if id == d.target {
+                BRASS
+            } else if is_fog {
+                DIM
+            } else {
+                INK
+            },
         );
     }
 
-    // Draw unit badges on top.
-    for (q, uid, owner, selected) in badges {
+    // Draw unit badges on top (dimmed + H* tag for stale sightings under fog).
+    for (q, uid, owner, selected, stale, seen_h) in badges {
         let r = Rect::new(q.x - 23., q.y - 12., 46., 24.);
         fill(Rect::new(r.x + 2., r.y + 3., 46., 24.), 0x4c554a);
         if selected {
             fill(Rect::new(r.x - 3., r.y - 3., 52., 30.), BRASS);
         }
         let mcol = t.country(owner).map_or(0x404040, |c| c.marker);
-        fill(r, mcol);
-        outline(r, 2., if selected { INK } else { LIGHT });
-        if supply.get(&uid).is_some_and(|s| s.path.is_empty()) {
+        fill(r, if stale { 0x3b484c } else { mcol });
+        outline(
+            r,
+            2.,
+            if selected {
+                INK
+            } else if stale {
+                BRASS
+            } else {
+                LIGHT
+            },
+        );
+        if !stale && supply.get(&uid).is_some_and(|s| s.path.is_empty()) {
             outline(Rect::new(q.x - 24., q.y - 13., 48., 26.), 2., RED);
         }
         let icon = Rect::new(q.x - 18., q.y - 5., 14., 10.);
-        outline(icon, 1.6, LIGHT);
+        outline(icon, 1.6, if stale { DIM } else { LIGHT });
         line(
             vec2(icon.x, icon.y),
             vec2(icon.right(), icon.bottom()),
             1.,
-            LIGHT,
+            if stale { DIM } else { LIGHT },
         );
         line(
             vec2(icon.x, icon.bottom()),
             vec2(icon.right(), icon.y),
             1.,
-            LIGHT,
+            if stale { DIM } else { LIGHT },
         );
         let code = t
             .units()
             .iter()
             .find(|u| u.id == uid)
             .map_or("?", |u| u.code.as_str());
-        center(&f.bold, code, q.x + 9., q.y + 5., 14, LIGHT);
+        center(
+            &f.bold,
+            code,
+            q.x + 9.,
+            q.y + 5.,
+            14,
+            if stale { BRASS } else { LIGHT },
+        );
+        if let Some(h) = seen_h {
+            let age = format!("H{h}*");
+            let ar = Rect::new(q.x - 15., q.y + 12., 30., 13.);
+            fill(ar, INK);
+            center(&f.bold, &age, q.x, q.y + 22., 10, BRASS);
+        }
     }
 }
 
@@ -857,7 +977,9 @@ fn draw_chrome(
     text(&f.serif, t.name(), 75., 34., 28, LIGHT);
     text(
         &f.bold,
-        if t.has_maritime() {
+        if d.game.intel.is_some() {
+            "3-NATION   /   INTEL & FOG (V7)"
+        } else if t.has_maritime() {
             "3-NATION   /   MARITIME & AIR"
         } else {
             "3-NATION   /   DIPLOMACY CAMPAIGN"
@@ -939,26 +1061,45 @@ fn draw_chrome(
         d.restart(t, d.game.player);
     }
 
-    // Hover / map legend pill.
+    // Hover / map legend pill (fog-safe in v7 Intel mode).
     let g = &d.game;
+    let iv = g
+        .intel
+        .as_ref()
+        .map(|_| IntelView::from_campaign(t, g, g.player));
     let legend = if let Some(id) = hover {
         let p = t.province(id).unwrap();
         let owner = t.country(g.owner(id)).map_or("?", |c| c.name.as_str());
-        let ctrl = g
-            .controller(id)
-            .and_then(|c| t.country(c))
-            .map_or("Contested", |c| c.name.as_str());
         let port = if t.is_port(id) { " · Port" } else { "" };
-        if g.controller(id) != Some(g.owner(id)) {
+        if let Some(iv) = &iv
+            && !iv.visible_provinces.contains(&id)
+        {
+            let seen = iv
+                .observed_controllers
+                .get(&id)
+                .map_or("Never seen".to_owned(), |&(_, h)| format!("Last seen H{h}"));
             format!(
-                "{}   /   {:?}{port}   /   Owner {owner}   ·   OCCUPIED BY {ctrl}",
+                "{}   /   {:?}{port}   /   Owner {owner}   ·   FOG ({seen})",
                 p.name, p.terrain
             )
         } else {
-            format!(
-                "{}   /   {:?}{port}   /   Owner {owner}   /   Control {ctrl}",
-                p.name, p.terrain
-            )
+            let eff_c = iv
+                .as_ref()
+                .map_or_else(|| g.controller(id), |v| v.believed_controller(id));
+            let ctrl = eff_c
+                .and_then(|c| t.country(c))
+                .map_or("Contested", |c| c.name.as_str());
+            if eff_c != Some(g.owner(id)) {
+                format!(
+                    "{}   /   {:?}{port}   /   Owner {owner}   ·   OCCUPIED BY {ctrl}",
+                    p.name, p.terrain
+                )
+            } else {
+                format!(
+                    "{}   /   {:?}{port}   /   Owner {owner}   /   Control {ctrl}",
+                    p.name, p.terrain
+                )
+            }
         }
     } else if d.terrain {
         "Plains (Steel+Cloth)   /   Hills (Steel)   /   Forest (Cloth)   /   Urban".into()
@@ -968,14 +1109,37 @@ fn draw_chrome(
         } else {
             "Supply traces own + allied territory   /   Own depot must be held".into()
         }
+    } else if iv.is_some() {
+        "Shaded [?] = Fog of war   /   Cyan ring = Recon   /   Brass diamond = Coalition focus"
+            .into()
     } else if t.has_maritime() {
         "Dashed blue = Sea lane   /   Blue ring = Port   /   Red = Cut lane or War".into()
     } else {
         "Red border = War   /   Teal = Allies   /   Inset box = Occupied territory".into()
     };
     let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
-    fill(Rect::new(16., 596., width, 34.), INK);
+    fill(Rect::new(16., 596., width.min(710.), 34.), INK);
     text(&f.bold, &legend, 29., 618., 14, LIGHT);
+
+    // Intel & Fog [I] button on the clear right side of the legend strip (land theaters).
+    if !t.has_maritime() {
+        let is_v7 = g.intel.is_some();
+        let lbl = if is_v7 {
+            "Intel & Coalition  [I]"
+        } else {
+            "Enable Intel & Fog  [I]"
+        };
+        if button(&f.bold, m, INTEL_BTN, lbl, is_v7)
+            || (d.menu == TheaterMenu::None && !d.summary && is_key_pressed(KeyCode::I))
+        {
+            d.speed = 0;
+            if is_v7 {
+                d.menu = TheaterMenu::Intel;
+            } else {
+                d.switch_intel = true;
+            }
+        }
+    }
 
     // Bottom bar.
     fill(Rect::new(0., 648., 1280., 72.), INK);
@@ -994,6 +1158,8 @@ fn draw_chrome(
         d.note.clone()
     } else if g.hour == END {
         "Campaign ended at H72. Open View summary or Diplomacy to review treaties.".into()
+    } else if g.intel.is_some() {
+        "Fog active: press I for Recon sweeps & Coalition Focus · Allies share legal sight.".into()
     } else if t.has_maritime() {
         let w = network::weather(g.hour, g.seed);
         format!("Weather: {w:?} · Open Air & Naval [N] for escorts, raiders & CAS · Diplomacy [D].")
@@ -1013,7 +1179,9 @@ fn draw_chrome(
     text(&f.bold, &msg, 134., 677., msize, LIGHT);
     text(
         &f.body,
-        if t.has_maritime() {
+        if g.intel.is_some() {
+            "Drag to pan   /   Wheel zoom   /   Space play   /   D diplomacy   /   I intel & recon"
+        } else if t.has_maritime() {
             "Drag to pan   /   Wheel zoom   /   Space play   /   D diplomacy   /   N air & naval"
         } else {
             "Drag to pan   /   Wheel to zoom   /   Space play-pause   /   D diplomacy"
@@ -1071,7 +1239,7 @@ fn draw_chrome(
         d.menu = TheaterMenu::Diplomacy;
     }
 
-    // Center-right contextual action: Air & Naval [N] in maritime campaigns, or Peace terms in v5.
+    // Center-right contextual action: Air & Naval [N] in maritime campaigns, or Peace terms in v5/v7.
     if t.has_maritime() {
         let nr = Rect::new(940., 658., 162., 52.);
         let mc = g.maritime_country(player);
@@ -1133,7 +1301,7 @@ fn draw_chrome(
         d.menu = TheaterMenu::Diplomacy;
     }
 
-    // Far-right slot: View summary at H72, or switch between Three Valleys and Skerry Strait!
+    // Far-right slot: View summary at H72, or switch scenario/mode!
     if g.hour == END {
         if button(
             &f.bold,
@@ -1143,6 +1311,17 @@ fn draw_chrome(
             true,
         ) {
             d.summary = true;
+        }
+    } else if g.intel.is_some() {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(1112., 664., 148., 40.),
+            "Standard (v5)",
+            false,
+        ) {
+            d.speed = 0;
+            d.switch_intel = true;
         }
     } else if button(
         &f.bold,
@@ -1257,11 +1436,21 @@ fn draw_command_panel(
         );
     }
 
-    // Province Inspector: clearly distinguish legal owner vs controller!
+    // Province Inspector: clearly distinguish legal owner vs controller (fog-safe in v7)!
     let g = &d.game;
+    let iv = g
+        .intel
+        .as_ref()
+        .map(|_| IntelView::from_campaign(t, g, g.player));
     let dest = t.province(d.target).unwrap();
     let legal_owner = g.owner(d.target);
-    let ctrl = g.controller(d.target);
+    let in_fog = iv
+        .as_ref()
+        .is_some_and(|v| !v.visible_provinces.contains(&d.target));
+    let ctrl = iv.as_ref().map_or_else(
+        || g.controller(d.target),
+        |v| v.believed_controller(d.target),
+    );
     let owner_spec = t.country(legal_owner).unwrap();
     let is_depot = g.countries.values().any(|cs| cs.depot == d.target);
     let is_port = t.is_port(d.target);
@@ -1298,36 +1487,77 @@ fn draw_command_panel(
         15,
         owner_spec.accent,
     );
-    let (ctrl_text, ctrl_tint) = match ctrl {
-        Some(c) if c == legal_owner => (
-            format!("Control   /   {} (held)", owner_spec.name),
-            owner_spec.accent,
-        ),
-        Some(c) => {
-            let cs = t.country(c).unwrap();
-            (format!("OCCUPIED   /   {}", cs.name), cs.accent)
+    let (ctrl_text, ctrl_tint) = if in_fog {
+        let seen = iv
+            .as_ref()
+            .and_then(|v| v.observed_controllers.get(&d.target))
+            .map_or("Unobserved".to_owned(), |&(_, h)| format!("Last H{h}"));
+        (format!("FOG   /   {seen}"), DIM)
+    } else {
+        match ctrl {
+            Some(c) if c == legal_owner => (
+                format!("Control   /   {} (held)", owner_spec.name),
+                owner_spec.accent,
+            ),
+            Some(c) => {
+                let cs = t.country(c).unwrap();
+                (format!("OCCUPIED   /   {}", cs.name), cs.accent)
+            }
+            None => ("Control   /   Contested".to_owned(), BRASS),
         }
-        None => ("Control   /   Contested".to_owned(), BRASS),
     };
     text(&f.bold, &ctrl_text, 964., 400., 15, ctrl_tint);
 
-    let stationed: Vec<String> = g
-        .units
-        .iter()
-        .filter(|x| x.at == d.target && x.strength > 0)
-        .map(|x| {
+    let stationed: Vec<String> = if let Some(v) = &iv {
+        let mut list: Vec<String> = v
+            .my_units
+            .iter()
+            .chain(v.allied_units.iter())
+            .filter(|x| x.at == d.target && x.strength > 0)
+            .map(|x| {
+                let code = t
+                    .units()
+                    .iter()
+                    .find(|s| s.id == x.id)
+                    .map_or("?", |s| s.code.as_str());
+                format!("{code} {}", x.strength)
+            })
+            .collect();
+        for x in v.observed_enemy_units.iter().filter(|x| x.at == d.target) {
             let code = t
                 .units()
                 .iter()
                 .find(|s| s.id == x.id)
                 .map_or("?", |s| s.code.as_str());
-            format!("{code} {}", x.strength)
-        })
-        .collect();
+            if in_fog {
+                list.push(format!("{code} {} (H{}*)", x.strength, x.seen_hour));
+            } else {
+                list.push(format!("{code} {}", x.strength));
+            }
+        }
+        list
+    } else {
+        g.units
+            .iter()
+            .filter(|x| x.at == d.target && x.strength > 0)
+            .map(|x| {
+                let code = t
+                    .units()
+                    .iter()
+                    .find(|s| s.id == x.id)
+                    .map_or("?", |s| s.code.as_str());
+                format!("{code} {}", x.strength)
+            })
+            .collect()
+    };
     text(
         &f.body,
         &if stationed.is_empty() {
-            "No troops present".to_owned()
+            if in_fog {
+                "No observed troops (fog)".to_owned()
+            } else {
+                "No troops present".to_owned()
+            }
         } else {
             stationed.join("   /   ")
         },

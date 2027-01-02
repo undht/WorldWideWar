@@ -710,3 +710,175 @@ fn maritime_convoy_and_landing_exchange() {
         "accepted edited v6 escort cost"
     );
 }
+
+fn step_intel(
+    theater: &frontier::diplomacy::Theater,
+    game: &mut frontier::diplomacy::DiplomaticCampaign,
+) {
+    use frontier::diplomacy::{CountryId, DiplomacyAction::*, TerritoryTerm, UnitId};
+    const ALDER: CountryId = CountryId(1);
+    const BARROW: CountryId = CountryId(2);
+    const CORVA: CountryId = CountryId(3);
+    const SOUTHWALL: ProvinceId = ProvinceId(320);
+    const REDVALE: ProvinceId = ProvinceId(340);
+
+    match game.hour {
+        0 => {
+            game.apply(theater, ALDER, DeclareWar { target: CORVA })
+                .unwrap();
+            game.apply(
+                theater,
+                CORVA,
+                Move {
+                    unit: UnitId(31),
+                    target: SOUTHWALL,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                SetCoalitionFocus {
+                    target: Some(REDVALE),
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                Move {
+                    unit: UnitId(10),
+                    target: REDVALE,
+                },
+            )
+            .unwrap();
+        }
+        6 => {
+            game.apply(theater, ALDER, ProposeAlliance { target: BARROW })
+                .unwrap();
+            let prop = game.alliance_proposals[0].id;
+            game.apply(theater, BARROW, AcceptAlliance { proposal: prop })
+                .unwrap();
+            let war = *game.wars.keys().next().unwrap();
+            game.apply(theater, BARROW, JoinWar { war }).unwrap();
+        }
+        24 => {
+            game.apply(theater, ALDER, DeployRecon { target: SOUTHWALL })
+                .unwrap();
+            game.apply(
+                theater,
+                BARROW,
+                Move {
+                    unit: UnitId(20),
+                    target: SOUTHWALL,
+                },
+            )
+            .unwrap();
+        }
+        34 => {
+            if let Some(&war) = game.wars.keys().next() {
+                let terms = if game.controller(REDVALE) == Some(ALDER) {
+                    vec![TerritoryTerm::Transfer {
+                        province: REDVALE,
+                        to: ALDER,
+                    }]
+                } else {
+                    vec![TerritoryTerm::Return(REDVALE)]
+                };
+                game.apply(
+                    theater,
+                    ALDER,
+                    ProposePeace {
+                        war,
+                        to: CORVA,
+                        terms,
+                        truce_hours: 12,
+                    },
+                )
+                .unwrap();
+                let prop = game.peace_proposals[0].id;
+                game.apply(theater, CORVA, AcceptPeace { proposal: prop })
+                    .unwrap();
+            }
+        }
+        _ => {}
+    }
+    game.tick(theater);
+}
+
+#[test]
+fn intel_fog_recon_and_coalition_exchange() {
+    use frontier::diplomacy::{CountryId, DiplomaticCampaign, Theater};
+    const ALDER: CountryId = CountryId(1);
+    const BARROW: CountryId = CountryId(2);
+    const SOUTHWALL: ProvinceId = ProvinceId(320);
+
+    let theater = Theater::three_valleys().unwrap();
+    let mut game = DiplomaticCampaign::new_intel(&theater, SEED, ALDER);
+    let label = "intel-v7";
+    let dir = Path::new("target/exchange");
+    let save_path = dir.join(format!("{label}.json"));
+    let trace_path = dir.join(format!("{label}-trace.json"));
+
+    let mut states = vec![game.encode()];
+    for _ in 0..HOURS {
+        step_intel(&theater, &mut game);
+        states.push(game.encode());
+    }
+    assert!(game.are_allied(ALDER, BARROW));
+    assert!(game.wars.is_empty(), "intel trace must settle via peace");
+
+    let (source, save) = match env::var("KESTREL_EXCHANGE") {
+        Ok(mode) if mode == "verify" => {
+            let (producer, recorded): (String, Vec<String>) =
+                serde_json::from_slice(&fs::read(trace_path).unwrap()).unwrap();
+            assert_eq!(producer, foreign_os());
+            assert_eq!(recorded.len(), states.len());
+            for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
+                assert_eq!(*local, foreign, "{label} replay differs at H{hour}");
+            }
+            (foreign_os(), fs::read_to_string(save_path).unwrap())
+        }
+        Ok(mode) if mode == "export" => {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&save_path, &states[SAVE_AT]).unwrap();
+            fs::write(trace_path, serde_json::to_vec(&(OS, &states)).unwrap()).unwrap();
+            (OS, fs::read_to_string(save_path).unwrap())
+        }
+        Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
+        other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
+    };
+    assert_eq!(save, states[SAVE_AT], "{label} H26 save mismatch");
+    let mut saved = DiplomaticCampaign::load(&theater, &save).expect("H26 v7 save rejected");
+    assert_eq!(saved.version, 7);
+    let ci = saved.intel_country(ALDER).unwrap();
+    assert!(ci.coalition_shares > 0);
+    assert_eq!(ci.recon_sweeps_run, 1);
+
+    let mut resumed = saved.clone();
+    for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
+        if hour > SAVE_AT {
+            step_intel(&theater, &mut resumed);
+        }
+        assert_eq!(
+            &resumed.encode(),
+            expected,
+            "{label} reload differs at H{hour}"
+        );
+    }
+    println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
+
+    // Tampered intel coalition focus at H26 must be rejected.
+    saved
+        .intel
+        .as_mut()
+        .unwrap()
+        .countries
+        .get_mut(&ALDER)
+        .unwrap()
+        .coalition_focus = Some(SOUTHWALL);
+    assert!(
+        DiplomaticCampaign::load(&theater, &saved.encode()).is_none(),
+        "accepted edited v7 coalition focus"
+    );
+}

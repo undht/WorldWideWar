@@ -587,9 +587,11 @@ impl DiplomaticCampaign {
             }
             let mut active_lanes = used_lanes;
             active_lanes.extend(sea_transits_used);
+            let mut experienced_lanes: BTreeMap<(CountryId, SeaLaneId), u32> = BTreeMap::new();
             let mut convoy_events: Vec<(CountryId, SeaLaneId, u32)> = Vec::new();
             for (cid, lane_id) in active_lanes {
-                let (_, _, net, _) = ops.sea_lane_metrics(theater, self, cid, lane_id);
+                let (raw, _, net, _) = ops.sea_lane_metrics(theater, self, cid, lane_id);
+                experienced_lanes.insert((cid, lane_id), raw);
                 if net >= 3 {
                     convoy_events.push((cid, lane_id, net / 3));
                 }
@@ -623,6 +625,10 @@ impl DiplomaticCampaign {
                 }
             }
             self.messages.extend(sink_logs);
+            // Update maritime intel with actively traversed/patrolled lanes.
+            if self.intel.is_some() {
+                self.refresh_intel_with_events(theater, &[], &experienced_lanes);
+            }
         }
 
         for u in &mut self.units {
@@ -671,7 +677,7 @@ impl DiplomaticCampaign {
         }
 
         // 5. Coalition combat, retreats and occupation (owners never change here).
-        self.resolve_combat(theater, ops.as_ref());
+        let combat_sites = self.resolve_combat(theater, ops.as_ref());
 
         // 6. Execute active trade agreements in ascending AgreementId order.
         self.tick_trade(theater);
@@ -679,13 +685,26 @@ impl DiplomaticCampaign {
         // 7. Industry (owned vs occupied yields), replacements, staff & politics.
         self.tick_economy_and_politics(theater);
 
-        // 8. Advance hour and expire finished truces.
+        // 8. Advance hour, expire finished truces & recon sweeps, and refresh v7 intel.
         self.hour += 1;
         let now = self.hour;
         self.truces.retain(|t| t.until > now);
+        if let Some(intel) = &mut self.intel {
+            for ci in intel.countries.values_mut() {
+                ci.recon_sweeps.retain(|s| s.expires_hour > now);
+            }
+        }
+        if self.intel.is_some() {
+            self.refresh_intel_with_events(theater, &combat_sites, &BTreeMap::new());
+        }
     }
 
-    fn resolve_combat(&mut self, theater: &Theater, ops: Option<&HourMaritimeOps>) {
+    fn resolve_combat(
+        &mut self,
+        theater: &Theater,
+        ops: Option<&HourMaritimeOps>,
+    ) -> Vec<(ProvinceId, CountryId)> {
+        let mut combat_sites = Vec::new();
         let mut sites: BTreeMap<ProvinceId, Vec<usize>> = BTreeMap::new();
         for (i, u) in self.units.iter().enumerate() {
             if u.strength > 0 {
@@ -953,8 +972,12 @@ impl DiplomaticCampaign {
                 }
             };
             self.controllers.insert(site, fight.control);
+            for &country in fight.power.keys() {
+                combat_sites.push((site, country));
+            }
             self.battles.push(fight);
         }
+        combat_sites
     }
 
     fn tick_trade(&mut self, theater: &Theater) {

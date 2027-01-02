@@ -22,6 +22,7 @@ pub enum AirMissionKind {
     Interdiction,
     AirSuperiority,
     CloseAirSupport,
+    Recon,
 }
 
 impl AirMissionKind {
@@ -30,6 +31,7 @@ impl AirMissionKind {
             Self::Interdiction => "Interdiction",
             Self::AirSuperiority => "Air Superiority",
             Self::CloseAirSupport => "Close Air Support",
+            Self::Recon => "Recon",
         }
     }
 
@@ -38,6 +40,7 @@ impl AirMissionKind {
             Self::Interdiction => "INT",
             Self::AirSuperiority => "SUP",
             Self::CloseAirSupport => "CAS",
+            Self::Recon => "RCN",
         }
     }
 }
