@@ -49,7 +49,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     outline(frame, 2., BRASS);
     fill(Rect::new(90., 40., 1100., 76.), INK);
 
-    let player: CountryId = d.game.player;
+    let player: CountryId = d.local_player();
     let cspec = t.country(player).unwrap();
     let cs = d.game.country_state(player).unwrap().clone();
     let Some(mc) = d.game.maritime_country(player).cloned() else {
@@ -679,8 +679,14 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     );
 
     if let Some(act) = pending {
-        match d.game.apply(t, player, act) {
-            Ok(()) => d.notify("Air & naval orders updated."),
+        match d.submit_action(t, act) {
+            Ok(()) => {
+                if d.is_mp() {
+                    d.notify(format!("Order sent to server (H{}).", d.game.hour));
+                } else {
+                    d.notify("Air & naval orders updated.");
+                }
+            }
             Err(e) => d.notify(e),
         }
     }

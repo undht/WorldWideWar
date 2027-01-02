@@ -216,6 +216,10 @@ impl DiplomacyAction {
             Self::Move { unit, target } => (unit.0, target.0),
         }
     }
+
+    pub(crate) fn sort_key(&self) -> (u8, (u32, u32)) {
+        (self.priority_rank(), self.tie_key())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

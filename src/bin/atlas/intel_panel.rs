@@ -50,7 +50,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     outline(frame, 2., BRASS);
     fill(Rect::new(90., 40., 1100., 76.), INK);
 
-    let player = d.game.player;
+    let player = d.local_player();
     let Some(ci) = d.game.intel_country(player).cloned() else {
         d.menu = TheaterMenu::None;
         return;
@@ -391,8 +391,14 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     }
 
     if let Some(act) = pending {
-        match d.game.apply(t, player, act) {
-            Ok(()) => d.notify("Intelligence orders updated."),
+        match d.submit_action(t, act) {
+            Ok(()) => {
+                if d.is_mp() {
+                    d.notify(format!("Order sent to server (H{}).", d.game.hour));
+                } else {
+                    d.notify("Intelligence orders updated.");
+                }
+            }
             Err(e) => d.notify(e),
         }
     }

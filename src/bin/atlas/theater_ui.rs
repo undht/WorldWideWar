@@ -11,11 +11,13 @@ use frontier::{
         Theater, TradeGood, UnitId, ai,
     },
     industry::{IndustryOrder, Product},
+    net::{ClientEvent, NetClient},
     network::{self, Delivery, Weather},
     staff::{Doctrine, Kit, Technology},
     world::{ProvinceId, Terrain},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum TheaterMenu {
@@ -68,6 +70,12 @@ pub(super) struct TheaterDesk {
     // Interactive planner state for v6 Air & Naval UI.
     pub air_zone: Option<AirZone>,
     pub air_kind: AirMissionKind,
+    // Optional Step 22 multiplayer session state.
+    pub mp_country: Option<CountryId>,
+    pub mp_client: Option<NetClient>,
+    pub mp_addr: Option<SocketAddr>,
+    pub mp_name: String,
+    pub mp_token: String,
 }
 
 impl TheaterDesk {
@@ -133,6 +141,98 @@ impl TheaterDesk {
             peace_transfers: BTreeSet::new(),
             air_zone: t.sea_lanes().first().map(|l| AirZone::SeaLane(l.id)),
             air_kind: AirMissionKind::AirSuperiority,
+            mp_country: None,
+            mp_client: None,
+            mp_addr: None,
+            mp_name: String::new(),
+            mp_token: String::new(),
+        }
+    }
+
+    pub(super) fn new_multiplayer(
+        t: &Theater,
+        client: NetClient,
+        addr: SocketAddr,
+        name: String,
+        token: String,
+    ) -> Self {
+        let country = client.assigned_country();
+        let save_file = format!("www-mp-{}-{}.json", client.scenario().slug(), country.0);
+        let mut desk = Self::new(t, &save_file, client.game().intel.is_some());
+        desk.is_standalone = true;
+        desk.mp_country = Some(country);
+        desk.game = client.game().clone();
+        desk.speed = client.speed();
+        desk.unit = desk
+            .game
+            .units
+            .iter()
+            .find(|u| u.owner == country && u.strength > 0)
+            .or_else(|| desk.game.units.iter().find(|u| u.owner == country))
+            .map_or(t.units()[0].id, |u| u.id);
+        desk.target = t
+            .provinces()
+            .iter()
+            .find(|p| p.owner != country)
+            .map_or(t.provinces()[0].id, |p| p.id);
+        desk.trade_partner = t
+            .countries()
+            .iter()
+            .map(|c| c.id)
+            .find(|&id| id != country)
+            .unwrap_or(country);
+        desk.mp_addr = Some(addr);
+        desk.mp_name = name;
+        desk.mp_token = token;
+        desk.mp_client = Some(client);
+        desk.notify("Connected to multiplayer server. Orders sync via SHA-256.");
+        desk
+    }
+
+    pub(super) fn is_mp(&self) -> bool {
+        self.mp_client.is_some()
+    }
+
+    pub(super) fn local_player(&self) -> CountryId {
+        self.mp_country.unwrap_or(self.game.player)
+    }
+
+    pub(super) fn submit_action(
+        &mut self,
+        t: &Theater,
+        action: DiplomacyAction,
+    ) -> Result<(), String> {
+        if let Some(client) = &mut self.mp_client {
+            client.submit_command(action).map(|_| ())
+        } else {
+            let actor = self.local_player();
+            self.game.apply(t, actor, action)
+        }
+    }
+
+    pub(super) fn set_speed_ui(&mut self, speed: usize) {
+        if let Some(client) = &mut self.mp_client {
+            if let Err(e) = client.set_speed(speed) {
+                self.notify(format!("Cannot set speed: {e}"));
+            }
+        } else {
+            self.speed = speed;
+        }
+    }
+
+    pub(super) fn reconnect_mp(&mut self, _t: &Theater) {
+        let Some(addr) = self.mp_addr else {
+            return;
+        };
+        match NetClient::connect(addr, &self.mp_name, self.mp_country, &self.mp_token) {
+            Ok((client, _)) => {
+                self.game = client.game().clone();
+                self.speed = client.speed();
+                let h = self.game.hour;
+                self.mp_client = Some(client);
+                self.notify(format!("Reconnected at H{h} · SHA-256 verified."));
+            }
+            Err(e) => self.notify(format!("Reconnect failed: {e}")),
         }
     }
 
@@ -142,11 +242,12 @@ impl TheaterDesk {
     }
 
     fn replace(&mut self, t: &Theater, game: DiplomaticCampaign) {
+        let player = self.mp_country.unwrap_or(game.player);
         self.unit = game
             .units
             .iter()
-            .find(|u| u.owner == game.player && u.strength > 0)
-            .or_else(|| game.units.iter().find(|u| u.owner == game.player))
+            .find(|u| u.owner == player && u.strength > 0)
+            .or_else(|| game.units.iter().find(|u| u.owner == player))
             .map_or(t.units()[0].id, |u| u.id);
         self.summary = game.hour == END;
         self.game = game;
@@ -160,6 +261,10 @@ impl TheaterDesk {
     }
 
     fn restart(&mut self, t: &Theater, side: CountryId) {
+        if self.is_mp() {
+            self.reconnect_mp(t);
+            return;
+        }
         let fresh = if self.game.intel.is_some() {
             DiplomaticCampaign::new_intel(t, self.game.seed, side)
         } else {
@@ -173,6 +278,10 @@ impl TheaterDesk {
     }
 
     fn change(&mut self, t: &Theater, side: CountryId) {
+        if self.is_mp() {
+            self.notify("Seat assigned by server.");
+            return;
+        }
         if (self.game.hour != 0 || self.game.has_decisions()) && self.switch != Some(side) {
             self.speed = 0;
             self.switch = Some(side);
@@ -186,6 +295,48 @@ impl TheaterDesk {
     }
 
     fn advance(&mut self, t: &Theater) {
+        if let Some(client) = &mut self.mp_client {
+            let events = client.poll(t);
+            let mut msg_to_show = None;
+            let mut changed = false;
+            for ev in events {
+                match ev {
+                    ClientEvent::TickAdvanced { .. } | ClientEvent::Synced { .. } => {
+                        changed = true;
+                    }
+                    ClientEvent::CommandRejected { reason, .. } => {
+                        msg_to_show = Some(format!("Server rejected: {reason}"));
+                    }
+                    ClientEvent::DesyncDetected { hour, .. } => {
+                        msg_to_show =
+                            Some(format!("Desync detected at H{hour}; requesting resync..."));
+                    }
+                    ClientEvent::LobbyUpdated { speed } => {
+                        self.speed = speed;
+                    }
+                    ClientEvent::Disconnected(reason) => {
+                        msg_to_show = Some(format!("Disconnected: {reason}"));
+                    }
+                    ClientEvent::CommandAck { .. } => {}
+                }
+            }
+            if changed {
+                let prev_battles = self.game.battles.len();
+                self.game = client.game().clone();
+                if self.game.battles.len() > prev_battles {
+                    self.history = 0;
+                }
+                if self.game.hour == END {
+                    self.summary = true;
+                    self.drag = None;
+                }
+            }
+            self.speed = client.speed();
+            if let Some(msg) = msg_to_show {
+                self.notify(msg);
+            }
+            return;
+        }
         self.elapsed += get_frame_time().min(0.25) * [0., 1., 6.][self.speed];
         while self.elapsed >= 1. && self.game.hour < END {
             let events = self.game.messages.len();
@@ -251,11 +402,10 @@ impl TheaterDesk {
                     self.target = id;
                     self.reports = false;
                     self.switch = None;
-                    if let Some(u) = self
-                        .game
-                        .units
-                        .iter()
-                        .find(|u| u.at == id && u.owner == self.game.player && u.strength > 0)
+                    if let Some(u) =
+                        self.game.units.iter().find(|u| {
+                            u.at == id && u.owner == self.local_player() && u.strength > 0
+                        })
                     {
                         self.unit = u.id;
                     }
@@ -266,7 +416,8 @@ impl TheaterDesk {
             self.cam.reset();
         }
         if is_key_pressed(KeyCode::Space) {
-            self.speed = usize::from(self.speed == 0);
+            let next = usize::from(self.speed == 0);
+            self.set_speed_ui(next);
         }
         let held = |k| u8::from(is_key_down(k)) as f32;
         let delta = vec2(
@@ -301,6 +452,9 @@ pub(super) fn frame(
     mouse: Vec2,
     overlay_open: bool,
 ) {
+    if d.is_mp() {
+        d.advance(t);
+    }
     let menu = d.menu;
     let modal = overlay_open || d.summary || menu != TheaterMenu::None;
     let show_intel_btn = !t.has_maritime() || d.game.intel.is_some();
@@ -311,7 +465,10 @@ pub(super) fn frame(
         d.pointer(a, mouse)
     };
     let supply = d.game.forecast(t);
-    let preview = d.game.preview_move(t, d.game.player, d.unit, d.target).ok();
+    let preview = d
+        .game
+        .preview_move(t, d.local_player(), d.unit, d.target)
+        .ok();
     draw_map(t, a, d, fonts, paper, hovered, &supply, preview.as_ref());
     let input = if modal { vec2(-1., -1.) } else { mouse };
     draw_chrome(t, d, fonts, input, hovered, &supply, preview.as_ref());
@@ -325,7 +482,8 @@ pub(super) fn frame(
         TheaterMenu::Industry => draw_industry(t, d, fonts, mouse),
         TheaterMenu::Staff => draw_staff(t, d, fonts, mouse),
         TheaterMenu::None if modal => draw_summary(t, d, fonts, mouse),
-        TheaterMenu::None => d.advance(t),
+        TheaterMenu::None if !d.is_mp() => d.advance(t),
+        TheaterMenu::None => {}
     }
 }
 
@@ -388,7 +546,7 @@ fn draw_map(
     let intel_view = g
         .intel
         .as_ref()
-        .map(|_| IntelView::from_campaign(t, g, g.player));
+        .map(|_| IntelView::from_campaign(t, g, d.local_player()));
     let eff_ctrl = |id: ProvinceId| -> Option<CountryId> {
         if let Some(iv) = &intel_view {
             iv.believed_controller(id)
@@ -589,7 +747,7 @@ fn draw_map(
         if !crosses_view(p1, p2) {
             continue;
         }
-        let snap = g.lane_status(t, g.player, lane.id);
+        let snap = g.lane_status(t, d.local_player(), lane.id);
         let inner_col = if snap.effective_capacity == 0 {
             0xff7a63
         } else if snap.net_interdiction > 0 {
@@ -719,7 +877,7 @@ fn draw_map(
             draw_circle(p.x, p.y, 3., color(marker_col));
         }
         if let Some(order) = g
-            .maritime_country(g.player)
+            .maritime_country(d.local_player())
             .and_then(|mc| mc.air_missions.get(&AirZone::Province(id)))
         {
             let tag = format!("{} {}", order.kind.short(), order.wings);
@@ -929,7 +1087,7 @@ fn draw_chrome(
     }
     let short = d
         .game
-        .country_state(d.game.player)
+        .country_state(d.local_player())
         .is_some_and(|s| s.industry.last.shortage.is_some());
     if button(
         &f.bold,
@@ -1048,7 +1206,7 @@ fn draw_chrome(
             s,
             d.speed == i,
         ) {
-            d.speed = i;
+            d.set_speed_ui(i);
         }
     }
     if button(
@@ -1099,27 +1257,58 @@ fn draw_chrome(
         f.tr("bar.load"),
         false,
     ) {
-        match std::fs::read_to_string(&d.save)
-            .ok()
-            .and_then(|s| DiplomaticCampaign::load(t, &s))
-        {
-            Some(g) => {
-                d.replace(t, g);
-                d.notify(format!("{} campaign restored and paused.", t.name()));
+        if d.is_mp() {
+            d.notify("Load disabled in multiplayer (authoritative server state).");
+        } else {
+            match std::fs::read_to_string(&d.save)
+                .ok()
+                .and_then(|s| DiplomaticCampaign::load(t, &s))
+            {
+                Some(g) => {
+                    d.replace(t, g);
+                    d.notify(format!("{} campaign restored and paused.", t.name()));
+                }
+                None => d.notify(format!(
+                    "No valid v{ver} save found. Current game unchanged."
+                )),
             }
-            None => d.notify(format!(
-                "No valid v{ver} save found. Current game unchanged."
-            )),
         }
     }
-    if button(
+    if d.is_mp() {
+        let rr = Rect::new(1183., 16., 89., 36.);
+        let on = d.mp_client.as_ref().is_some_and(|c| !c.is_connected());
+        let over = rr.contains(m);
+        fill(
+            rr,
+            match (on, over) {
+                (true, true) => 0xffdb94,
+                (true, false) => BRASS,
+                (false, true) => 0x496064,
+                _ => 0x304346,
+            },
+        );
+        if !on {
+            outline(rr, 1.5, 0x596a69);
+        }
+        center(
+            &f.bold,
+            f.tr("mp.reconnect"),
+            rr.x + rr.w / 2.,
+            rr.y + rr.h / 2. + 4.,
+            13,
+            if on { INK } else { LIGHT },
+        );
+        if over && is_mouse_button_pressed(MouseButton::Left) {
+            d.restart(t, d.local_player());
+        }
+    } else if button(
         &f.bold,
         m,
         Rect::new(1185., 16., 79., 36.),
         f.tr("bar.restart"),
         false,
     ) {
-        d.restart(t, d.game.player);
+        d.restart(t, d.local_player());
     }
 
     // Hover / map legend pill (fog-safe in v7 Intel mode).
@@ -1127,7 +1316,7 @@ fn draw_chrome(
     let iv = g
         .intel
         .as_ref()
-        .map(|_| IntelView::from_campaign(t, g, g.player));
+        .map(|_| IntelView::from_campaign(t, g, d.local_player()));
     let legend = if let Some(id) = hover {
         let p = t.province(id).unwrap();
         let owner = t.country(g.owner(id)).map_or("?", |c| c.name.as_str());
@@ -1215,8 +1404,18 @@ fn draw_chrome(
     fill(Rect::new(20., 664., 95., 39.), BRASS);
     center(&f.bold, badge, 67., 689., 15, INK);
 
+    let mp_banner = d.mp_client.as_ref().map(|c| {
+        if c.is_connected() {
+            let short = &c.last_sha256()[..8.min(c.last_sha256().len())];
+            f.fmt("mp.synced", &[("hash", short)])
+        } else {
+            f.tr("mp.disconnected").to_owned()
+        }
+    });
     let msg = if get_time() < d.notice {
         d.note.clone()
+    } else if let Some(b) = mp_banner {
+        b
     } else if g.hour == END {
         f.tr("theater.msg_ended").to_owned()
     } else if g.intel.is_some() {
@@ -1254,7 +1453,7 @@ fn draw_chrome(
     );
 
     // Diplomacy [D] button with Political Capital & pending alert indicator.
-    let player = g.player;
+    let player = d.local_player();
     let pc = g.country_state(player).map_or(0, |s| s.political);
     let pending = g
         .alliance_proposals
@@ -1428,7 +1627,7 @@ fn draw_command_panel(
     let mut switch_to = None;
     for (idx, c) in countries.iter().enumerate() {
         let r = Rect::new(964. + idx as f32 * (bw + gap), 97., bw, 28.);
-        if button(&f.bold, m, r, &c.name, d.game.player == c.id) && d.game.player != c.id {
+        if button(&f.bold, m, r, &c.name, d.local_player() == c.id) && d.local_player() != c.id {
             switch_to = Some(c.id);
         }
     }
@@ -1436,7 +1635,7 @@ fn draw_command_panel(
         d.change(t, cid);
     }
 
-    let player = d.game.player;
+    let player = d.local_player();
     let pstate = d.game.country_state(player).unwrap();
     let stock_s = pstate.stock.to_string();
     let pc_s = pstate.political.to_string();
@@ -1515,7 +1714,7 @@ fn draw_command_panel(
     let iv = g
         .intel
         .as_ref()
-        .map(|_| IntelView::from_campaign(t, g, g.player));
+        .map(|_| IntelView::from_campaign(t, g, d.local_player()));
     let dest = t.province(d.target).unwrap();
     let legal_owner = g.owner(d.target);
     let in_fog = iv
@@ -1741,18 +1940,18 @@ fn draw_command_panel(
         can_move,
     ) {
         if can_move {
-            match d.game.apply(
+            match d.submit_action(
                 t,
-                player,
                 DiplomacyAction::Move {
                     unit: d.unit,
                     target: d.target,
                 },
             ) {
-                Ok(()) => d.notify(format!(
-                    "{ucode} ordered to {}. Press Play to advance.",
-                    dest.name
-                )),
+                Ok(()) => d.notify(if d.is_mp() {
+                    format!("{ucode} order sent to server (H{}).", d.game.hour)
+                } else {
+                    format!("{ucode} ordered to {}. Press Play to advance.", dest.name)
+                }),
                 Err(e) => d.notify(e),
             }
         } else {
@@ -1771,9 +1970,7 @@ fn draw_command_panel(
         false,
     ) {
         if can_stop {
-            let _ = d
-                .game
-                .apply(t, player, DiplomacyAction::CancelMove { unit: d.unit });
+            let _ = d.submit_action(t, DiplomacyAction::CancelMove { unit: d.unit });
             d.notify("Order cancelled.");
         } else {
             d.notify("No active march to cancel.");
@@ -1904,7 +2101,7 @@ fn draw_industry(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         d.menu = TheaterMenu::None;
         return;
     }
-    let player = d.game.player;
+    let player = d.local_player();
     let cspec = t.country(player).unwrap();
     let cs = d.game.country_state(player).unwrap();
     let line = &cs.industry;
@@ -2014,7 +2211,7 @@ fn draw_industry(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         text(&f.body, adv, 208., 548., 16, LIGHT);
     }
     if let Some(change) = order
-        && let Err(error) = d.game.apply(t, player, DiplomacyAction::Industry(change))
+        && let Err(error) = d.submit_action(t, DiplomacyAction::Industry(change))
     {
         d.notify(error);
     }
@@ -2026,7 +2223,7 @@ fn draw_staff(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     fill(frame, PANEL);
     outline(frame, 2., BRASS);
     fill(Rect::new(152., 51., 976., 86.), INK);
-    let player = d.game.player;
+    let player = d.local_player();
     let cspec = t.country(player).unwrap();
     let staff = d.game.country_state(player).unwrap().staff.clone();
     let hour = d.game.hour;
@@ -2132,7 +2329,7 @@ fn draw_staff(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     }
 
     if let Some(act) = pending
-        && let Err(e) = d.game.apply(t, player, act)
+        && let Err(e) = d.submit_action(t, act)
     {
         d.notify(e);
     }
@@ -2148,7 +2345,7 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     let standings = d.game.standings();
     let leader = standings[0].0;
     let leader_name = t.country(leader).map_or("?", |c| c.name.as_str());
-    let title = if leader == d.game.player {
+    let title = if leader == d.local_player() {
         "Preeminent Power"
     } else {
         "Campaign Concluded"
@@ -2167,7 +2364,7 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         640.,
         182.,
         44,
-        if leader == d.game.player {
+        if leader == d.local_player() {
             GREEN
         } else {
             LIGHT
@@ -2197,7 +2394,7 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         let spec = t.country(cid).unwrap();
         let cs = &d.game.countries[&cid];
         line(vec2(290., y), vec2(990., y), 1., 0x415658);
-        let label = if cid == d.game.player {
+        let label = if cid == d.local_player() {
             format!("{} (you)", spec.name)
         } else {
             spec.name.clone()
@@ -2227,7 +2424,7 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         false,
     ) {
         d.summary = false;
-        d.restart(t, d.game.player);
+        d.restart(t, d.local_player());
     }
     if button(
         &f.bold,

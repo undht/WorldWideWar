@@ -213,6 +213,14 @@
     "sight.own": "Propio",
     "sight.ally": "Aliado",
     "sight.recon": "Recon",
-    "sight.combat": "Combate"
+    "sight.combat": "Combate",
+
+    "mp.synced": "MJ · SINCRON. · {hash}",
+    "mp.disconnected": "MJ · DESCONECT.",
+    "mp.reconnect": "Reconectar",
+    "mp.reconnected": "Reconectado en H{hour} · SHA-256 OK.",
+    "mp.sent": "Orden enviada al servidor (H{hour}).",
+    "mp.rejected": "Servidor rechazó: {reason}",
+    "mp.seat_locked": "Puesto asignado por el servidor."
   }
 }

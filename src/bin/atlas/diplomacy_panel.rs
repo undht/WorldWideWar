@@ -46,7 +46,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     outline(frame, 2., BRASS);
     fill(Rect::new(90., 40., 1100., 76.), INK);
 
-    let player = d.game.player;
+    let player = d.local_player();
     let pstate = d.game.country_state(player).unwrap();
     let depot_ok = d.game.controller(pstate.depot) == Some(player);
     text(&f.serif, f.tr("diplo.title"), 118., 89., 34, LIGHT);
@@ -137,15 +137,19 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     }
 
     if let Some(action) = pending_action {
-        match d.game.apply(t, player, action) {
+        match d.submit_action(t, action) {
             Ok(()) => {
-                let msg = d
-                    .game
-                    .messages
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| "Diplomatic action applied.".into());
-                d.notify(msg);
+                if d.is_mp() {
+                    d.notify(format!("Order sent to server (H{}).", d.game.hour));
+                } else {
+                    let msg = d
+                        .game
+                        .messages
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| "Diplomatic action applied.".into());
+                    d.notify(msg);
+                }
             }
             Err(err) => d.notify(format!("Refused: {err}")),
         }
@@ -179,7 +183,7 @@ fn draw_relations(
     pending: &mut Option<DiplomacyAction>,
 ) {
     let g = &d.game;
-    let player = g.player;
+    let player = d.local_player();
     let pstate = g.country_state(player).unwrap();
     let live = g.hour < END;
 
@@ -440,7 +444,7 @@ fn draw_trade(
     pending: &mut Option<DiplomacyAction>,
 ) {
     let g = &d.game;
-    let player = g.player;
+    let player = d.local_player();
     let live = g.hour < END;
 
     // Stocks header.
@@ -672,7 +676,7 @@ fn draw_peace(
     pending: &mut Option<DiplomacyAction>,
 ) {
     let g = &d.game;
-    let player = g.player;
+    let player = d.local_player();
     let live = g.hour < END;
 
     let player_wars: Vec<_> = g

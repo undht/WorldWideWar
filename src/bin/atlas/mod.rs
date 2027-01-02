@@ -400,6 +400,7 @@ enum Mode {
     Narvik1940,
     Meuse1940,
     CustomMod,
+    Multiplayer,
 }
 
 fn atlas_for_theater(t: &Theater) -> Atlas {
@@ -489,9 +490,37 @@ pub async fn run() {
     let meuse_atlas = atlas_for_theater(&meuse);
 
     let mut custom_bundle: Option<(Theater, Atlas, theater_ui::TheaterDesk, String)> = None;
+    let mut mp_bundle: Option<(Theater, Atlas, theater_ui::TheaterDesk)> = None;
     let mut mod_locales: BTreeMap<String, LocaleCatalog> = BTreeMap::new();
     let mut cli_custom_mode = false;
-    if let Some(mod_dir) = super::arg_value("--mod") {
+    let mut cli_mp_mode = false;
+    if let Some(conn_str) = super::arg_value("--connect") {
+        use frontier::diplomacy::CountryId;
+        use frontier::net::NetClient;
+        let addr: std::net::SocketAddr = conn_str.parse().unwrap_or_else(|e| {
+            eprintln!("Invalid --connect address '{conn_str}': {e}");
+            std::process::exit(1);
+        });
+        let req_country = super::arg_value("--country")
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(CountryId);
+        let name = super::arg_value("--name")
+            .unwrap_or_else(|| format!("Desktop-{}", std::env::consts::OS));
+        let token = super::arg_value("--token")
+            .unwrap_or_else(|| format!("tok-{name}-{}", std::process::id()));
+        match NetClient::connect(addr, &name, req_country, &token) {
+            Ok((client, t)) => {
+                let at = atlas_for_theater(&t);
+                let desk = theater_ui::TheaterDesk::new_multiplayer(&t, client, addr, name, token);
+                mp_bundle = Some((t, at, desk));
+                cli_mp_mode = true;
+            }
+            Err(err) => {
+                eprintln!("Multiplayer connect failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else if let Some(mod_dir) = super::arg_value("--mod") {
         match load_mod_bundle(Path::new(&mod_dir)) {
             Ok((t, at, desk, locs, lbl)) => {
                 mod_locales = locs;
@@ -530,7 +559,9 @@ pub async fn run() {
     meuse_desk.is_standalone = true;
 
     let mut active = usize::from(super::flag("--region"));
-    let mut mode = if cli_custom_mode {
+    let mut mode = if cli_mp_mode {
+        Mode::Multiplayer
+    } else if cli_custom_mode {
         Mode::CustomMod
     } else if super::flag("--narvik") {
         Mode::Narvik1940
@@ -569,6 +600,9 @@ pub async fn run() {
             narvik_desk.cam.resize(VIEW);
             meuse_desk.cam.resize(VIEW);
             if let Some((_, _, desk, _)) = &mut custom_bundle {
+                desk.cam.resize(VIEW);
+            }
+            if let Some((_, _, desk)) = &mut mp_bundle {
                 desk.cam.resize(VIEW);
             }
             screen = size;
@@ -800,6 +834,24 @@ pub async fn run() {
                     }
                 }
             }
+            Mode::Multiplayer => {
+                if let Some((t, at, desk)) = &mut mp_bundle {
+                    if get_time() >= desk.notice {
+                        desk.switch = None;
+                    }
+                    theater_ui::frame(t, at, desk, &fonts, &paper, frame_mouse, open_overlay);
+                    if desk.open_scenarios {
+                        desk.open_scenarios = false;
+                        want_scenarios = true;
+                    } else if desk.exit_to_kestrel {
+                        desk.exit_to_kestrel = false;
+                        mode = Mode::Kestrel;
+                        campaigns[active].notify("Left multiplayer view. Connection remains open.");
+                    }
+                } else {
+                    mode = Mode::Kestrel;
+                }
+            }
         }
         if want_scenarios && !open_overlay {
             campaigns[active].speed = 0;
@@ -822,7 +874,9 @@ pub async fn run() {
                 Mode::ThreeValleysIntel => content_panel::LaunchTarget::ThreeValleysIntel,
                 Mode::Narvik1940 => content_panel::LaunchTarget::Narvik1940,
                 Mode::Meuse1940 => content_panel::LaunchTarget::Meuse1940,
-                Mode::CustomMod => content_panel::LaunchTarget::ExampleOrCustomMod,
+                Mode::CustomMod | Mode::Multiplayer => {
+                    content_panel::LaunchTarget::ExampleOrCustomMod
+                }
             };
             let mod_lbl = custom_bundle.as_ref().map(|b| b.3.as_str());
             let act = content_panel::draw(&mut content_ui, current, mod_lbl, &fonts, mouse);

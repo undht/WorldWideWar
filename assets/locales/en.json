@@ -213,6 +213,14 @@
     "sight.own": "Own",
     "sight.ally": "Ally",
     "sight.recon": "Recon",
-    "sight.combat": "Combat"
+    "sight.combat": "Combat",
+
+    "mp.synced": "MP · SYNCED · {hash}",
+    "mp.disconnected": "MP · DISCONNECTED",
+    "mp.reconnect": "Reconnect",
+    "mp.reconnected": "Reconnected at H{hour} · SHA-256 verified.",
+    "mp.sent": "Order sent to server (H{hour}).",
+    "mp.rejected": "Server rejected: {reason}",
+    "mp.seat_locked": "Seat assigned by server."
   }
 }
