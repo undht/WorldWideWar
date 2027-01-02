@@ -211,14 +211,19 @@ impl Lesson {
         match self.stage {
             Stage::Diagnose => {
                 label("What limits delivery?", 361.);
-                if choice("The link carries only six", 376., false) {
+                if choice("[1] The link carries only six", 376., false)
+                    || is_key_pressed(KeyCode::Key1)
+                {
                     self.answer(true)
                 }
-                if choice("The depot is empty", 428., false) {
+                if choice("[2] The depot is empty", 428., false) || is_key_pressed(KeyCode::Key2) {
                     self.answer(false)
                 }
             }
             Stage::Move | Stage::Ordered => {
+                if self.stage == Stage::Move && is_key_pressed(KeyCode::Tab) {
+                    self.select(FORD);
+                }
                 label("A1   /   1st Rifles", 369.);
                 let ready = self.desk.target == FORD;
                 if ready {
@@ -228,15 +233,16 @@ impl Lesson {
                 let ordered = self.stage == Stage::Ordered;
                 if choice(
                     if ordered {
-                        "Run 2 hours"
+                        "Run 2 hours [Enter]"
                     } else if ready {
-                        "Issue order"
+                        "Issue order [Enter]"
                     } else {
-                        "Select Willow Ford"
+                        "Select Willow Ford [Tab]"
                     },
                     505.,
                     ready,
-                ) {
+                ) || is_key_pressed(KeyCode::Enter)
+                {
                     self.act(w, get_time());
                 }
             }
@@ -251,13 +257,15 @@ impl Lesson {
                 );
                 label("In a campaign, open Supply to", 403.);
                 label("trace a brigade's route to its depot.", 425.);
-                if choice("Return to campaign", 505., true) {
+                if choice("Return to campaign [Enter]", 505., true)
+                    || is_key_pressed(KeyCode::Enter)
+                {
                     return true;
                 }
             }
         }
         text(&f.body, self.hint, 964., 488., 15, BRASS);
-        if choice("Retry", 582., false) {
+        if choice("Retry [R]", 582., false) || is_key_pressed(KeyCode::R) {
             *self = Self::new(w)
         }
         text(

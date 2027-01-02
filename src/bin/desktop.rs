@@ -63,7 +63,15 @@ fn button(x: f32, y: f32, w: f32, s: &str, on: bool) -> bool {
     hover && is_mouse_button_pressed(MouseButton::Left)
 }
 fn config() -> Conf {
-    let (width, height) = if flag("--classic") {
+    let custom = arg_value("--window").and_then(|s| {
+        let (ws, hs) = s.split_once('x').or_else(|| s.split_once('X'))?;
+        let w = ws.trim().parse::<i32>().ok()?.max(640);
+        let h = hs.trim().parse::<i32>().ok()?.max(480);
+        Some((w, h))
+    });
+    let (width, height) = if let Some(wh) = custom {
+        wh
+    } else if flag("--classic") {
         (960, 600)
     } else if flag("--small") {
         (960, 540)

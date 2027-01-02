@@ -3,8 +3,8 @@
 //! coalition combat with CAS, trade execution, occupied production, staff
 //! progress, political income and post-peace unit displacement.
 use super::{
-    AMPHIBIOUS_PENALTY, CountryId, DiplomacyBattle, DiplomaticCampaign, END, POLITICAL_CAP,
-    SeaLaneId, Theater, UnitId, maritime::HourMaritimeOps, scenario::canonical_link,
+    AMPHIBIOUS_PENALTY, CountryId, DiplomacyBattle, DiplomaticCampaign, POLITICAL_CAP, SeaLaneId,
+    Theater, UnitId, maritime::HourMaritimeOps, scenario::canonical_link,
 };
 use crate::{
     network::{self, DEMAND, Delivery},
@@ -444,7 +444,7 @@ impl DiplomaticCampaign {
 
     /// Advance the v5/v6 campaign by one hour in the documented deterministic order.
     pub fn tick(&mut self, theater: &Theater) {
-        if self.hour >= END {
+        if self.hour >= self.end_hour {
             return;
         }
         // 1. Canonical unit order and (v6) maritime/air upkeep & snapshots.

@@ -7,7 +7,7 @@ use super::maritime_panel;
 use super::*;
 use frontier::{
     diplomacy::{
-        AirMissionKind, AirZone, CountryId, DiplomacyAction, DiplomaticCampaign, END, IntelView,
+        AirMissionKind, AirZone, CountryId, DiplomacyAction, DiplomaticCampaign, IntelView,
         Theater, TradeGood, UnitId, ai,
     },
     industry::{IndustryOrder, Product},
@@ -76,10 +76,20 @@ pub(super) struct TheaterDesk {
     pub mp_addr: Option<SocketAddr>,
     pub mp_name: String,
     pub mp_token: String,
+    pub keyboard_focus: bool,
 }
 
 impl TheaterDesk {
     pub(super) fn new(t: &Theater, save_file: &str, enable_intel: bool) -> Self {
+        Self::new_with_duration(t, save_file, enable_intel, t.duration_hours())
+    }
+
+    pub(super) fn new_with_duration(
+        t: &Theater,
+        save_file: &str,
+        enable_intel: bool,
+        end_hour: u32,
+    ) -> Self {
         let player = t.countries()[0].id;
         let partner = t.countries()[1].id;
         let unit = t
@@ -97,11 +107,7 @@ impl TheaterDesk {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(save_file);
-        let game = if enable_intel {
-            DiplomaticCampaign::new_intel(t, 4, player)
-        } else {
-            DiplomaticCampaign::new(t, 4, player)
-        };
+        let game = DiplomaticCampaign::new_with_duration(t, 4, player, enable_intel, end_hour);
         let note = if enable_intel {
             "Intel & Fog (v7): open Intel [I] for recon sweeps & coalition focus."
         } else if t.has_maritime() {
@@ -146,6 +152,7 @@ impl TheaterDesk {
             mp_addr: None,
             mp_name: String::new(),
             mp_token: String::new(),
+            keyboard_focus: false,
         }
     }
 
@@ -249,7 +256,7 @@ impl TheaterDesk {
             .find(|u| u.owner == player && u.strength > 0)
             .or_else(|| game.units.iter().find(|u| u.owner == player))
             .map_or(t.units()[0].id, |u| u.id);
-        self.summary = game.hour == END;
+        self.summary = game.hour == game.end_hour;
         self.game = game;
         self.elapsed = 0.;
         self.speed = 0;
@@ -265,11 +272,13 @@ impl TheaterDesk {
             self.reconnect_mp(t);
             return;
         }
-        let fresh = if self.game.intel.is_some() {
-            DiplomaticCampaign::new_intel(t, self.game.seed, side)
-        } else {
-            DiplomaticCampaign::new(t, self.game.seed, side)
-        };
+        let fresh = DiplomaticCampaign::new_with_duration(
+            t,
+            self.game.seed,
+            side,
+            self.game.intel.is_some(),
+            self.game.end_hour,
+        );
         self.replace(t, fresh);
         let name = t.country(side).map_or("?", |c| c.name.as_str());
         self.notify(format!(
@@ -326,7 +335,7 @@ impl TheaterDesk {
                 if self.game.battles.len() > prev_battles {
                     self.history = 0;
                 }
-                if self.game.hour == END {
+                if self.game.hour == self.game.end_hour {
                     self.summary = true;
                     self.drag = None;
                 }
@@ -338,7 +347,7 @@ impl TheaterDesk {
             return;
         }
         self.elapsed += get_frame_time().min(0.25) * [0., 1., 6.][self.speed];
-        while self.elapsed >= 1. && self.game.hour < END {
+        while self.elapsed >= 1. && self.game.hour < self.game.end_hour {
             let events = self.game.messages.len();
             let reports = self.game.battles.len();
             let cpus: Vec<CountryId> = t
@@ -353,7 +362,7 @@ impl TheaterDesk {
                 }
             }
             self.game.tick(t);
-            if self.game.hour == END {
+            if self.game.hour == self.game.end_hour {
                 self.summary = true;
                 self.drag = None;
             }
@@ -375,9 +384,121 @@ impl TheaterDesk {
             }
             self.elapsed -= 1.;
         }
-        if self.game.hour >= END {
+        if self.game.hour >= self.game.end_hour {
             self.speed = 0;
             self.elapsed = 0.;
+        }
+    }
+
+    fn keys(&mut self, t: &Theater, a: &Atlas) {
+        if is_key_pressed(KeyCode::Tab) {
+            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            let ids: Vec<ProvinceId> = t.provinces().iter().map(|p| p.id).collect();
+            if let Some(next) = accessibility::cycle_sorted(&ids, self.target, !shift) {
+                self.target = next;
+                self.keyboard_focus = true;
+                self.reports = false;
+                self.switch = None;
+                let scr = self.cam.project(a.center(next));
+                if !VIEW.contains(scr) {
+                    self.cam.pan(VIEW.center() - scr);
+                }
+                if let Some(p) = t.province(next) {
+                    self.notify(format!("Selected {} ({})", p.name, next.0));
+                }
+            }
+        }
+        let player = self.local_player();
+        let my_units: Vec<UnitId> = self
+            .game
+            .units
+            .iter()
+            .filter(|u| u.owner == player && u.strength > 0)
+            .map(|u| u.id)
+            .collect();
+        if !my_units.is_empty() {
+            let num_keys = [
+                KeyCode::Key1,
+                KeyCode::Key2,
+                KeyCode::Key3,
+                KeyCode::Key4,
+                KeyCode::Key5,
+                KeyCode::Key6,
+                KeyCode::Key7,
+                KeyCode::Key8,
+                KeyCode::Key9,
+            ];
+            for (idx, key) in num_keys.into_iter().enumerate() {
+                if is_key_pressed(key)
+                    && let Some(&uid) = my_units.get(idx)
+                {
+                    self.unit = uid;
+                }
+            }
+            if is_key_pressed(KeyCode::LeftBracket) {
+                if let Some(uid) = accessibility::cycle_sorted(&my_units, self.unit, false) {
+                    self.unit = uid;
+                }
+            } else if is_key_pressed(KeyCode::RightBracket)
+                && let Some(uid) = accessibility::cycle_sorted(&my_units, self.unit, true)
+            {
+                self.unit = uid;
+            }
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::O) {
+            match self.submit_action(
+                t,
+                DiplomacyAction::Move {
+                    unit: self.unit,
+                    target: self.target,
+                },
+            ) {
+                Ok(()) => {
+                    let pname = t.province(self.target).map_or("?", |p| p.name.as_str());
+                    self.notify(format!("Ordered to {pname}. Press Space to advance."));
+                }
+                Err(e) => self.notify(e),
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) || is_key_pressed(KeyCode::X) {
+            let _ = self.submit_action(t, DiplomacyAction::CancelMove { unit: self.unit });
+            self.notify("Order cancelled.");
+        }
+        if is_key_pressed(KeyCode::F) {
+            let next = if self.speed == 2 { 1 } else { 2 };
+            self.set_speed_ui(next);
+        }
+        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
+            self.cam.zoom_at(VIEW.center(), 1.25);
+        }
+        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
+            self.cam.zoom_at(VIEW.center(), 0.8);
+        }
+        if is_key_pressed(KeyCode::V) {
+            if !self.supply && !self.terrain {
+                self.supply = true;
+            } else if self.supply {
+                self.supply = false;
+                self.terrain = true;
+            } else {
+                self.terrain = false;
+            }
+        }
+        if is_key_pressed(KeyCode::R) {
+            self.reports = !self.reports;
+            if self.reports {
+                self.set_speed_ui(0);
+                self.history = 0;
+            }
+        }
+        if is_key_pressed(KeyCode::K) {
+            let ver = self.game.version;
+            let msg = if std::fs::write(&self.save, self.game.encode()).is_ok() {
+                format!("{} v{ver} campaign saved.", t.name())
+            } else {
+                format!("Cannot write v{ver} save.")
+            };
+            self.notify(msg);
         }
     }
 
@@ -402,6 +523,7 @@ impl TheaterDesk {
                     self.target = id;
                     self.reports = false;
                     self.switch = None;
+                    self.keyboard_focus = false;
                     if let Some(u) =
                         self.game.units.iter().find(|u| {
                             u.at == id && u.owner == self.local_player() && u.strength > 0
@@ -412,7 +534,7 @@ impl TheaterDesk {
                 }
             }
         }
-        if is_key_pressed(KeyCode::Home) {
+        if is_key_pressed(KeyCode::Home) || is_key_pressed(KeyCode::Key0) {
             self.cam.reset();
         }
         if is_key_pressed(KeyCode::Space) {
@@ -462,6 +584,7 @@ pub(super) fn frame(
     let hovered = if modal || on_intel_btn {
         None
     } else {
+        d.keys(t, a);
         d.pointer(a, mouse)
     };
     let supply = d.game.forecast(t);
@@ -605,6 +728,27 @@ fn draw_map(
                 if crosses_view(ip, iq) {
                     line(ip, iq, 2.2, ring_col);
                 }
+            }
+        }
+        if a11y_non_color() && !d.terrain {
+            let player = d.local_player();
+            if ctrl != Some(player) {
+                let is_ally = ctrl.is_some_and(|cid| g.are_allied(player, cid));
+                let hatch_col = if is_ally {
+                    Color::new(0.08, 0.25, 0.22, 0.26)
+                } else if ctrl.is_none() {
+                    Color::new(0.22, 0.18, 0.08, 0.34)
+                } else {
+                    Color::new(0.28, 0.08, 0.05, 0.34)
+                };
+                map::hatch_cell(
+                    &cell.triangles,
+                    cell.bounds,
+                    &proj,
+                    14.,
+                    hatch_col,
+                    ctrl.is_none(),
+                );
             }
         }
         // Fog of war overlay for unobserved provinces in v7 Intel mode.
@@ -770,12 +914,15 @@ fn draw_map(
         let label = if snap.effective_capacity == 0 {
             format!("S{} CUT", lane.id.0)
         } else if snap.net_interdiction > 0 {
+            let tag = if a11y_non_color() { " INT" } else { "" };
             format!(
-                "S{} {}/{} -{}",
+                "S{} {}/{} -{}{tag}",
                 lane.id.0, snap.effective_capacity, snap.weather_capacity, snap.net_interdiction
             )
         } else if snap.escort_mitigation > 0 {
             format!("S{} {} ESC", lane.id.0, snap.effective_capacity)
+        } else if a11y_non_color() {
+            format!("S{} {} OK", lane.id.0, snap.effective_capacity)
         } else {
             format!("S{} {}", lane.id.0, snap.effective_capacity)
         };
@@ -822,12 +969,20 @@ fn draw_map(
         if !VIEW.contains(p) {
             continue;
         }
-        let w = measure_text(&label, Some(&f.bold), 12, 1.).width + 12.;
-        let r = Rect::new(p.x - w / 2., p.y - 10., w, 20.);
+        let w = text_width(&f.bold, &label, 12) + 12.;
+        let h = (20. * ui_scale()).round();
+        let r = Rect::new(p.x - w / 2., p.y - h / 2., w, h);
         occupied.push(r);
         fill(r, 0x112b3c);
         outline(r, 1.4, tint);
-        center(&f.bold, &label, p.x, p.y + 4., 12, tint);
+        center(
+            &f.bold,
+            &label,
+            p.x,
+            r.y + r.h / 2. + scaled_size(12) as f32 * 0.34,
+            12,
+            tint,
+        );
     }
 
     let mut badges: Vec<(Vec2, UnitId, CountryId, bool, bool, Option<u32>)> = Vec::new();
@@ -847,6 +1002,9 @@ fn draw_map(
         if selected {
             draw_circle_lines(p.x, p.y, 16., 3., color(INK));
             draw_circle_lines(p.x, p.y, 13., 3., color(BRASS));
+            if d.keyboard_focus {
+                outline(Rect::new(p.x - 19., p.y - 19., 38., 38.), 2., BRASS);
+            }
         }
         if is_port {
             draw_circle_lines(p.x, p.y, 10.5, 2., color(0x68b8e3));
@@ -867,10 +1025,46 @@ fn draw_map(
                 }
             }
         }
+        let local_p = d.local_player();
         if is_depot {
             fill(Rect::new(p.x - 8., p.y - 8., 16., 16.), INK);
             fill(Rect::new(p.x - 5., p.y - 5., 10., 10.), LIGHT);
             fill(Rect::new(p.x - 3., p.y - 3., 6., 6.), marker_col);
+        } else if a11y_non_color() && ctrl.is_some_and(|c| c != local_p) {
+            let cid = ctrl.unwrap();
+            if g.are_allied(local_p, cid) {
+                // Diamond = allied control.
+                let o = [
+                    p + vec2(0., -8.),
+                    p + vec2(8., 0.),
+                    p + vec2(0., 8.),
+                    p + vec2(-8., 0.),
+                ];
+                let i = [
+                    p + vec2(0., -5.),
+                    p + vec2(5., 0.),
+                    p + vec2(0., 5.),
+                    p + vec2(-5., 0.),
+                ];
+                draw_triangle(o[0], o[1], o[2], color(INK));
+                draw_triangle(o[0], o[2], o[3], color(INK));
+                draw_triangle(i[0], i[1], i[2], color(marker_col));
+                draw_triangle(i[0], i[2], i[3], color(marker_col));
+            } else {
+                // Triangle = hostile/foreign control.
+                draw_triangle(
+                    p + vec2(0., -9.),
+                    p + vec2(9., 7.),
+                    p + vec2(-9., 7.),
+                    color(INK),
+                );
+                draw_triangle(
+                    p + vec2(0., -5.),
+                    p + vec2(5., 5.),
+                    p + vec2(-5., 5.),
+                    color(marker_col),
+                );
+            }
         } else {
             draw_circle(p.x, p.y, 7., color(INK));
             draw_circle(p.x, p.y, 5., color(LIGHT));
@@ -881,7 +1075,7 @@ fn draw_map(
             .and_then(|mc| mc.air_missions.get(&AirZone::Province(id)))
         {
             let tag = format!("{} {}", order.kind.short(), order.wings);
-            let tw = measure_text(&tag, Some(&f.bold), 11, 1.).width + 8.;
+            let tw = text_width(&f.bold, &tag, 11) + 8.;
             let tr = Rect::new(p.x + 12., p.y - 10., tw, 17.);
             fill(tr, 0x1a3a52);
             outline(tr, 1.2, 0x98c9ed);
@@ -935,7 +1129,7 @@ fn draw_map(
         let is_fog = intel_view
             .as_ref()
             .is_some_and(|iv| !iv.visible_provinces.contains(&id));
-        let tag = if is_fog {
+        let base_tag = if is_fog {
             format!("{} [?]", prov.name)
         } else if ctrl != Some(owner) {
             match ctrl.and_then(|c| t.country(c)) {
@@ -947,8 +1141,29 @@ fn draw_map(
         } else {
             prov.name.clone()
         };
-        let width = measure_text(&tag, Some(&f.bold), 13, 1.).width + 14.;
-        let r = Rect::new(p.x - width / 2., p.y - 34., width, 21.);
+        let tag = if a11y_non_color() && !is_fog {
+            let fcode = ctrl
+                .and_then(|c| t.country(c))
+                .map_or("--", |c| c.code.as_str());
+            if d.terrain {
+                let tcode = match prov.terrain {
+                    Terrain::Plains => "P",
+                    Terrain::Forest => "F",
+                    Terrain::Hills => "H",
+                    Terrain::Urban => "U",
+                };
+                format!("{base_tag} [{fcode}/{tcode}]")
+            } else if ctrl == Some(owner) {
+                format!("{base_tag} [{fcode}]")
+            } else {
+                base_tag
+            }
+        } else {
+            base_tag
+        };
+        let width = text_width(&f.bold, &tag, 13) + 14.;
+        let ph = (21. * ui_scale()).round();
+        let r = Rect::new(p.x - width / 2., p.y - 13. - ph, width, ph);
         let focus = id == d.target || Some(id) == hover;
         if !focus && occupied.iter().any(|o| o.overlaps(&r)) {
             continue;
@@ -969,7 +1184,7 @@ fn draw_map(
             &f.bold,
             &tag,
             p.x,
-            p.y - 19.,
+            r.y + r.h / 2. + scaled_size(13) as f32 * 0.34,
             13,
             if id == d.target {
                 BRASS
@@ -1165,7 +1380,7 @@ fn draw_chrome(
     } else {
         26
     };
-    text(&f.serif, t.name(), 75., 34., title_size, LIGHT);
+    text_fit(&f.serif, t.name(), 75., 34., title_size, 220., LIGHT);
     text(
         &f.bold,
         if d.game.intel.is_some() {
@@ -1181,18 +1396,27 @@ fn draw_chrome(
         BRASS,
     );
     line(vec2(301., 14.), vec2(301., 53.), 1., 0x476065);
-    let hr = format!("{:02}", d.game.hour);
-    text(
-        &f.bold,
-        &f.fmt("bar.hour", &[("hour", &hr), ("end", "72")]),
-        327.,
-        32.,
-        18,
-        LIGHT,
-    );
+    let clock_txt = if d.game.end_hour > 72 {
+        let day = format!("{:02}", d.game.hour / 24 + 1);
+        let hr = format!("{:03}", d.game.hour);
+        let end_s = d.game.end_hour.to_string();
+        f.fmt(
+            "long.day_hour",
+            &[("day", &day), ("hour", &hr), ("end", &end_s)],
+        )
+    } else {
+        let hr = format!("{:02}", d.game.hour);
+        f.fmt("bar.hour", &[("hour", &hr), ("end", "72")])
+    };
+    text_fit(&f.bold, &clock_txt, 327., 32., 18, 182., LIGHT);
     fill(Rect::new(327., 44., 160., 5.), 0x425558);
     fill(
-        Rect::new(327., 44., 160. * d.game.hour as f32 / 72., 5.),
+        Rect::new(
+            327.,
+            44.,
+            160. * d.game.hour as f32 / d.game.end_hour.max(1) as f32,
+            5.,
+        ),
         BRASS,
     );
     for (i, s) in [f.tr("bar.pause"), f.tr("bar.play"), f.tr("bar.fast")]
@@ -1366,7 +1590,7 @@ fn draw_chrome(
     } else {
         f.tr("theater.legend_diplo").to_owned()
     };
-    let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
+    let width = text_width(&f.bold, &legend, 14) + 26.;
     fill(Rect::new(16., 596., width.min(710.), 34.), INK);
     text(&f.bold, &legend, 29., 618., 14, LIGHT);
 
@@ -1394,7 +1618,7 @@ fn draw_chrome(
     // Bottom bar.
     fill(Rect::new(0., 648., 1280., 72.), INK);
     line(vec2(0., 648.), vec2(1280., 648.), 2., 0xb18f5f);
-    let badge = if g.hour == END {
+    let badge = if g.hour == g.end_hour {
         f.tr("footer.ended")
     } else if d.speed == 0 {
         f.tr("footer.paused")
@@ -1416,7 +1640,7 @@ fn draw_chrome(
         d.note.clone()
     } else if let Some(b) = mp_banner {
         b
-    } else if g.hour == END {
+    } else if g.hour == g.end_hour {
         f.tr("theater.msg_ended").to_owned()
     } else if g.intel.is_some() {
         f.tr("theater.msg_intel").to_owned()
@@ -1431,13 +1655,13 @@ fn draw_chrome(
     } else {
         f.tr("theater.msg_diplo").to_owned()
     };
-    let msize = if measure_text(&msg, Some(&f.bold), 16, 1.).width > 600. {
+    let msize = if text_width(&f.bold, &msg, 16) > 600. {
         13
     } else {
         15
     };
     text(&f.bold, &msg, 134., 677., msize, LIGHT);
-    text(
+    text_fit(
         &f.body,
         if g.intel.is_some() {
             f.tr("theater.controls_intel")
@@ -1449,6 +1673,7 @@ fn draw_chrome(
         134.,
         701.,
         13,
+        600.,
         DIM,
     );
 
@@ -1481,13 +1706,14 @@ fn draw_chrome(
     } else {
         f.tr("footer.diplomacy")
     };
-    center(&f.bold, dlabel, 838., 678., 15, LIGHT);
-    center(
+    center_fit(&f.bold, dlabel, 838., 678., 15, 166., LIGHT);
+    center_fit(
         &f.bold,
         &format!("PC {pc}  /  {} wars", g.wars.len()),
         838.,
         699.,
         13,
+        166.,
         if pending > 0 { BRASS } else { GREEN },
     );
     if d.menu == TheaterMenu::None
@@ -1518,7 +1744,15 @@ fn draw_chrome(
                 0x68b8e3
             },
         );
-        center(&f.bold, f.tr("footer.air_naval"), 1021., 678., 15, LIGHT);
+        center_fit(
+            &f.bold,
+            f.tr("footer.air_naval"),
+            1021.,
+            678.,
+            15,
+            150.,
+            LIGHT,
+        );
         let sub = if let Some(mc) = mc {
             format!(
                 "Cnv {} · Esc {}/{} · {:?}",
@@ -1530,12 +1764,13 @@ fn draw_chrome(
         } else {
             format!("{weather:?}")
         };
-        center(
+        center_fit(
             &f.bold,
             &sub,
             1021.,
             699.,
             12,
+            150.,
             if cut_any { RED } else { 0x98c9ed },
         );
         if d.menu == TheaterMenu::None
@@ -1546,7 +1781,7 @@ fn draw_chrome(
             d.speed = 0;
             d.menu = TheaterMenu::Maritime;
         }
-    } else if g.hour < END
+    } else if g.hour < g.end_hour
         && g.wars.values().any(|w| w.contains(player))
         && button(
             &f.bold,
@@ -1561,8 +1796,8 @@ fn draw_chrome(
         d.menu = TheaterMenu::Diplomacy;
     }
 
-    // Far-right slot: View summary at H72, Scenarios [M] for historical/mods, or standard switcher.
-    if g.hour == END {
+    // Far-right slot: View summary at end hour, Scenarios [M] for historical/mods, or standard switcher.
+    if g.hour == g.end_hour {
         if button(
             &f.bold,
             m,
@@ -1859,7 +2094,7 @@ fn draw_command_panel(
     let preview_err = g.preview_move(t, player, d.unit, d.target).err();
     let line_txt = if let Some((path, h)) = preview {
         let eta = g.hour + h;
-        let status = if eta > END {
+        let status = if eta > g.end_hour {
             "Too late".to_owned()
         } else {
             format!("Arrival H{eta:02}")
@@ -1875,7 +2110,7 @@ fn draw_command_panel(
     } else {
         preview_err.unwrap_or_else(|| "Select a destination".into())
     };
-    let lsize = if measure_text(&line_txt, Some(&f.bold), 15, 1.).width > 294. {
+    let lsize = if text_width(&f.bold, &line_txt, 15) > 294. {
         12
     } else {
         15
@@ -1926,8 +2161,8 @@ fn draw_command_panel(
     text(&f.body, &hint, 964., 555., 13, DIM);
 
     let ordered = preview.is_some_and(|(path, _)| path[1..] == u.path);
-    let can_move = !ordered && preview.is_some_and(|(_, h)| g.hour + h <= END);
-    let can_stop = g.hour < END && !u.path.is_empty();
+    let can_move = !ordered && preview.is_some_and(|(_, h)| g.hour + h <= g.end_hour);
+    let can_stop = g.hour < g.end_hour && !u.path.is_empty();
     if button(
         &f.bold,
         m,
@@ -1983,7 +2218,7 @@ fn draw_reports(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     text(&f.bold, "THEATER REPORT", 964., 99., 13, BRASS);
     text(
         &f.serif,
-        &format!("Hour {} / 72", g.hour),
+        &format!("Hour {} / {}", g.hour, g.end_hour),
         964.,
         130.,
         24,
@@ -2107,7 +2342,7 @@ fn draw_industry(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     let line = &cs.industry;
     let shift = line.last;
     let factories = cs.factories;
-    let live = d.game.hour < END;
+    let live = d.game.hour < d.game.end_hour;
     text(
         &f.bold,
         &format!(
@@ -2258,10 +2493,11 @@ fn draw_staff(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     .into_iter()
     .enumerate()
     {
+        let end_h = d.game.end_hour;
         let selected = staff.research == Some(tech);
-        let allowed = staff.research.is_none() && hour + tech.duration() < END;
+        let allowed = staff.research.is_none() && hour + tech.duration() < end_h;
         let r = option(col, 204.);
-        if !selected && (!allowed || hour >= END) {
+        if !selected && (!allowed || hour >= end_h) {
             fill(r, INK);
             center(&f.bold, name, r.x + r.w / 2., r.y + 25., 13, DIM);
         } else if button(&f.bold, m, r, name, selected) && !selected {
@@ -2282,7 +2518,7 @@ fn draw_staff(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
             &format!("{doctrine:?}"),
             selected,
         ) && !selected
-            && hour < END
+            && hour < d.game.end_hour
         {
             pending = Some(DiplomacyAction::Doctrine(doctrine));
         }
@@ -2302,7 +2538,7 @@ fn draw_staff(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         {
             let selected = cur_kit == kit;
             let r = option(col, y);
-            if !selected && (!alive || hour >= END) {
+            if !selected && (!alive || hour >= d.game.end_hour) {
                 fill(r, INK);
                 center(
                     &f.bold,
@@ -2373,7 +2609,8 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     center(
         &f.body,
         &format!(
-            "{leader_name} leads at H72 · {} treaties signed · {} battles fought",
+            "{leader_name} leads at H{} · {} treaties signed · {} battles fought",
+            d.game.end_hour,
             d.game.treaties.len(),
             d.game.battles.len()
         ),

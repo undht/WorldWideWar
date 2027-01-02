@@ -3,9 +3,9 @@
 use super::{
     ALLIANCE_COST, AgreementId, AirMissionKind, AirMissionOrder, AirZone, AllianceId,
     CONVOY_BUILD_COUNT, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, CountryId, DiplomaticCampaign,
-    EMBARGO_COST, END, LEAVE_ALLIANCE_COST, OfferId, ProposalId, RECON_COST_PC,
-    RECON_DURATION_HOURS, REQUISITION_COOLDOWN, REQUISITION_COST, ReconSweep, SeaLaneId, Theater,
-    UnitId, WAR_COST, WAR_ECONOMY_COST, WarId,
+    EMBARGO_COST, LEAVE_ALLIANCE_COST, OfferId, ProposalId, RECON_COST_PC, RECON_DURATION_HOURS,
+    REQUISITION_COOLDOWN, REQUISITION_COST, ReconSweep, SeaLaneId, Theater, UnitId, WAR_COST,
+    WAR_ECONOMY_COST, WarId,
 };
 use crate::{
     industry::IndustryOrder,
@@ -420,7 +420,7 @@ impl DiplomaticCampaign {
         unit_id: UnitId,
         target: ProvinceId,
     ) -> Result<(Vec<ProvinceId>, u32), String> {
-        if self.hour >= END {
+        if self.hour >= self.end_hour {
             return Err("Campaign ended".into());
         }
         let u = self.unit(unit_id).ok_or("Unknown formation")?;
@@ -530,7 +530,7 @@ impl DiplomaticCampaign {
         actor: CountryId,
         action: DiplomacyAction,
     ) -> Result<(), String> {
-        if self.hour >= END {
+        if self.hour >= self.end_hour {
             return Err("Campaign ended".into());
         }
         if !self.countries.contains_key(&actor) {
@@ -1273,8 +1273,11 @@ impl DiplomaticCampaign {
         if !war.opposing(proposer, recipient) {
             return Err("Peace must be negotiated between opposing belligerents".into());
         }
-        if truce_hours == 0 || truce_hours > END {
-            return Err("Truce duration must be between 1 and 72 hours".into());
+        if truce_hours == 0 || truce_hours > self.end_hour {
+            return Err(format!(
+                "Truce duration must be between 1 and {} hours",
+                self.end_hour
+            ));
         }
         let mut seen = BTreeSet::new();
         let mut projected_owned: BTreeMap<CountryId, usize> = self

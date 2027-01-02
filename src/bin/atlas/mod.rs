@@ -1,3 +1,4 @@
+mod a11y_panel;
 mod content_panel;
 mod diplomacy_panel;
 mod geometry;
@@ -13,9 +14,10 @@ mod summary;
 mod theater_ui;
 mod tutorial;
 use frontier::{
+    accessibility::{self, AccessibilityPrefs, UiScale},
     campaign::{Campaign, END, SIDES},
     content,
-    diplomacy::Theater,
+    diplomacy::{LONG_END, MAX_CAMPAIGN_HOURS, MIN_CAMPAIGN_HOURS, Theater},
     locale::{Locale, LocaleCatalog},
     network::{self, Delivery},
     opponent::{self, Policy},
@@ -23,6 +25,7 @@ use frontier::{
 };
 use geometry::{Atlas, Camera};
 use macroquad::prelude::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 const VIEW: Rect = Rect::new(0., 68., 944., 580.);
@@ -35,8 +38,59 @@ const DIM: u32 = 0xb3c3bb;
 const BRASS: u32 = 0xf0c675;
 const GREEN: u32 = 0x94daca;
 const RED: u32 = 0xffac91;
+
+thread_local! {
+    static A11Y_STATE: Cell<AccessibilityPrefs> = const {
+        Cell::new(AccessibilityPrefs {
+            scale: UiScale::Normal,
+            high_contrast: false,
+            non_color_cues: false,
+            keyboard_hints: true,
+        })
+    };
+}
+
+fn a11y_prefs_path() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("www-accessibility.json")
+}
+fn set_a11y(prefs: AccessibilityPrefs) {
+    A11Y_STATE.with(|c| c.set(prefs));
+}
+fn a11y() -> AccessibilityPrefs {
+    A11Y_STATE.with(Cell::get)
+}
+fn ui_scale() -> f32 {
+    a11y().scale.factor()
+}
+fn a11y_non_color() -> bool {
+    a11y().non_color_cues
+}
+fn a11y_high_contrast() -> bool {
+    a11y().high_contrast
+}
+
 fn color(c: u32) -> Color {
-    Color::from_hex(c)
+    let mapped = if a11y_high_contrast() {
+        match c {
+            INK => 0x050809,
+            PANEL => 0x0e1417,
+            LIGHT => 0xffffff,
+            DIM => 0xe0e8ec,
+            BRASS => 0xffe042,
+            GREEN => 0x5fffe0,
+            RED => 0xff7052,
+            0x304346 => 0x162228,
+            0x596a69 | 0x476065 => 0xd8e2e6,
+            _ => c,
+        }
+    } else {
+        c
+    };
+    Color::from_hex(mapped)
 }
 fn side_color(side: Country) -> u32 {
     if side == Country::Alder { GREEN } else { RED }
@@ -105,9 +159,19 @@ impl Type {
         self.loc = loc;
     }
 }
-fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, c: u32) {
+fn scaled_size(size: u16) -> u16 {
+    (size as f32 * ui_scale()).round().max(1.) as u16
+}
+fn text_width(font: &Font, s: &str, size: u16) -> f32 {
+    measure_text(s, Some(font), scaled_size(size), 1.).width
+}
+fn text_fit(font: &Font, s: &str, x: f32, y: f32, size: u16, max_w: f32, c: u32) {
+    let mut eff = scaled_size(size);
+    while eff > 10 && measure_text(s, Some(font), eff, 1.).width > max_w {
+        eff -= 1;
+    }
     let scale = (screen_width() / 1280.).min(screen_height() / 720.);
-    let px = (size as f32 * scale).round().max(1.) as u16;
+    let px = (eff as f32 * scale).round().max(1.) as u16;
     draw_text_ex(
         s,
         x,
@@ -115,15 +179,53 @@ fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, c: u32) {
         TextParams {
             font: Some(font),
             font_size: px,
-            font_scale: size as f32 / px as f32,
+            font_scale: eff as f32 / px as f32,
+            color: color(c),
+            ..Default::default()
+        },
+    );
+}
+fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, c: u32) {
+    let eff = scaled_size(size);
+    let scale = (screen_width() / 1280.).min(screen_height() / 720.);
+    let px = (eff as f32 * scale).round().max(1.) as u16;
+    draw_text_ex(
+        s,
+        x,
+        y,
+        TextParams {
+            font: Some(font),
+            font_size: px,
+            font_scale: eff as f32 / px as f32,
             color: color(c),
             ..Default::default()
         },
     );
 }
 fn center(font: &Font, s: &str, x: f32, y: f32, size: u16, c: u32) {
-    let w = measure_text(s, Some(font), size, 1.).width;
+    let w = text_width(font, s, size);
     text(font, s, x - w / 2., y, size, c);
+}
+fn center_fit(font: &Font, s: &str, x: f32, y: f32, size: u16, max_w: f32, c: u32) {
+    let mut eff = scaled_size(size);
+    while eff > 10 && measure_text(s, Some(font), eff, 1.).width > max_w {
+        eff -= 1;
+    }
+    let w = measure_text(s, Some(font), eff, 1.).width;
+    let scale = (screen_width() / 1280.).min(screen_height() / 720.);
+    let px = (eff as f32 * scale).round().max(1.) as u16;
+    draw_text_ex(
+        s,
+        x - w / 2.,
+        y,
+        TextParams {
+            font: Some(font),
+            font_size: px,
+            font_scale: eff as f32 / px as f32,
+            color: color(c),
+            ..Default::default()
+        },
+    );
 }
 fn button(font: &Font, m: Vec2, r: Rect, s: &str, on: bool) -> bool {
     let over = r.contains(m);
@@ -137,15 +239,27 @@ fn button(font: &Font, m: Vec2, r: Rect, s: &str, on: bool) -> bool {
         },
     );
     if !on {
-        outline(r, 1.5, 0x596a69)
+        outline(r, if a11y_high_contrast() { 2.2 } else { 1.5 }, 0x596a69)
     }
-    center(
-        font,
+    let mut eff = (15. * ui_scale()).round().max(10.) as u16;
+    let max_w = (r.w - 8.).max(8.);
+    while eff > 10 && measure_text(s, Some(font), eff, 1.).width > max_w {
+        eff -= 1;
+    }
+    let w = measure_text(s, Some(font), eff, 1.).width;
+    let scale = (screen_width() / 1280.).min(screen_height() / 720.);
+    let px = (eff as f32 * scale).round().max(1.) as u16;
+    draw_text_ex(
         s,
-        r.x + r.w / 2.,
-        r.y + r.h / 2. + 5.,
-        15,
-        if on { INK } else { LIGHT },
+        r.x + (r.w - w) / 2.,
+        r.y + r.h / 2. + (eff as f32 * 0.34),
+        TextParams {
+            font: Some(font),
+            font_size: px,
+            font_scale: eff as f32 / px as f32,
+            color: color(if on { INK } else { LIGHT }),
+            ..Default::default()
+        },
     );
     over && is_mouse_button_pressed(MouseButton::Left)
 }
@@ -179,6 +293,7 @@ struct Desk {
     notice: f64,
     switch: Option<Country>,
     save: PathBuf,
+    keyboard_focus: bool,
 }
 impl Desk {
     fn new(w: &World) -> Self {
@@ -214,6 +329,7 @@ impl Desk {
             notice: 0.,
             switch: None,
             save,
+            keyboard_focus: false,
         }
     }
     fn notify(&mut self, s: impl Into<String>) {
@@ -307,6 +423,7 @@ impl Desk {
                     self.target = id;
                     self.reports = false;
                     self.switch = None;
+                    self.keyboard_focus = false;
                     if let Some(u) = self
                         .game
                         .units
@@ -318,7 +435,7 @@ impl Desk {
                 }
             }
         }
-        if is_key_pressed(KeyCode::Home) {
+        if is_key_pressed(KeyCode::Home) || is_key_pressed(KeyCode::Key0) {
             self.cam.reset()
         }
         if is_key_pressed(KeyCode::Space) {
@@ -341,6 +458,86 @@ impl Desk {
             return atlas.pick(self.cam.unproject(m));
         }
         None
+    }
+    fn keys(&mut self, w: &World, atlas: &Atlas, f: &Type) {
+        if is_key_pressed(KeyCode::Tab) {
+            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            let ids: Vec<Id> = w.provinces().iter().map(|p| p.id).collect();
+            if let Some(next) = accessibility::cycle_sorted(&ids, self.target, !shift) {
+                self.target = next;
+                self.keyboard_focus = true;
+                self.reports = false;
+                self.switch = None;
+                let scr = self.cam.project(atlas.center(next));
+                if !VIEW.contains(scr) {
+                    self.cam.pan(VIEW.center() - scr);
+                }
+                if let Some(p) = w.province(next) {
+                    self.notify(format!("Selected {} ({})", p.name, next.0));
+                }
+            }
+        }
+        let side = self.game.player;
+        let units = [side.index() * 2, side.index() * 2 + 1];
+        if is_key_pressed(KeyCode::Key1) {
+            self.unit = units[0];
+        } else if is_key_pressed(KeyCode::Key2) {
+            self.unit = units[1];
+        } else if is_key_pressed(KeyCode::LeftBracket) {
+            if let Some(u) = accessibility::cycle_sorted(&units, self.unit, false) {
+                self.unit = u;
+            }
+        } else if is_key_pressed(KeyCode::RightBracket)
+            && let Some(u) = accessibility::cycle_sorted(&units, self.unit, true)
+        {
+            self.unit = u;
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::O) {
+            match self.game.order(w, side, self.unit, self.target) {
+                Ok(()) => {
+                    let pname = w.province(self.target).map_or("?", |p| p.name.as_str());
+                    self.notify(format!(
+                        "{} ordered to {pname}. Press Space to advance.",
+                        code(self.unit)
+                    ));
+                }
+                Err(e) => self.notify(e),
+            }
+        }
+        if (is_key_pressed(KeyCode::Backspace) || is_key_pressed(KeyCode::X))
+            && self.game.cancel(side, self.unit).is_ok()
+        {
+            self.notify(format!("{} order cancelled.", code(self.unit)));
+        }
+        if is_key_pressed(KeyCode::F) {
+            self.speed = if self.speed == 2 { 1 } else { 2 };
+        }
+        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
+            self.cam.zoom_at(VIEW.center(), 1.25);
+        }
+        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
+            self.cam.zoom_at(VIEW.center(), 0.8);
+        }
+        if is_key_pressed(KeyCode::V) {
+            if !self.supply && !self.terrain {
+                self.supply = true;
+            } else if self.supply {
+                self.supply = false;
+                self.terrain = true;
+            } else {
+                self.terrain = false;
+            }
+        }
+        if is_key_pressed(KeyCode::R) {
+            self.reports = !self.reports;
+            if self.reports {
+                self.speed = 0;
+                self.history = 0;
+            }
+        }
+        if is_key_pressed(KeyCode::K) {
+            panel::save_campaign(self, f);
+        }
     }
 }
 fn on_map(m: Vec2) -> bool {
@@ -373,7 +570,12 @@ fn campaign_frame(
 ) {
     let menu = d.menu;
     let modal = overlay_open || d.summary || menu != Menu::None;
-    let hovered = if modal { None } else { d.pointer(a, mouse) };
+    let hovered = if modal {
+        None
+    } else {
+        d.keys(w, a, fonts);
+        d.pointer(a, mouse)
+    };
     let supply = d.game.forecast(w);
     let preview = d.game.preview(w, d.game.player, d.unit, d.target).ok();
     map::draw(w, a, d, fonts, paper, hovered, &supply, preview.as_ref());
@@ -546,16 +748,84 @@ pub async fn run() {
         }
     }
 
+    let mut prefs = AccessibilityPrefs::load_from(&a11y_prefs_path()).unwrap_or_default();
+    if super::flag("--a11y") {
+        prefs.scale = UiScale::Large;
+        prefs.high_contrast = true;
+        prefs.non_color_cues = true;
+    }
+    if let Some(sc_str) = super::arg_value("--ui-scale") {
+        match UiScale::from_cli(&sc_str) {
+            Some(sc) => prefs.scale = sc,
+            None => {
+                eprintln!("Invalid --ui-scale '{sc_str}' (use: 100, 115, 130)");
+                std::process::exit(1);
+            }
+        }
+    }
+    if super::flag("--high-contrast") {
+        prefs.high_contrast = true;
+    }
+    if super::flag("--non-color") {
+        prefs.non_color_cues = true;
+    }
+    set_a11y(prefs);
+
+    let startup_hours: u32 = if let Some(h_str) = super::arg_value("--hours") {
+        let h: u32 = h_str.parse().unwrap_or_else(|_| {
+            eprintln!("Invalid --hours '{h_str}'");
+            std::process::exit(1);
+        });
+        if !(MIN_CAMPAIGN_HOURS..=MAX_CAMPAIGN_HOURS).contains(&h) {
+            eprintln!("--hours must be between {MIN_CAMPAIGN_HOURS} and {MAX_CAMPAIGN_HOURS}");
+            std::process::exit(1);
+        }
+        h
+    } else if super::flag("--long") {
+        LONG_END
+    } else {
+        END
+    };
+    let save_for = |base: &str, ver: u8, hrs: u32| -> String {
+        if hrs == END {
+            format!("www-{base}-v{ver}.json")
+        } else {
+            format!("www-{base}-{hrs}h-v{ver}.json")
+        }
+    };
+
     let mut campaigns = [Desk::new(&w), Desk::new(&region)];
-    let mut tv_desk =
-        theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-v5.json", false);
-    let mut tv_intel_desk =
-        theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-intel-v7.json", true);
-    let mut skerry_desk = theater_ui::TheaterDesk::new(&skerry, "www-skerry-strait-v6.json", false);
-    let mut narvik_desk = theater_ui::TheaterDesk::new(&narvik, "www-narvik-1940-v7.json", true);
+    let mut tv_desk = theater_ui::TheaterDesk::new_with_duration(
+        &three_valleys,
+        &save_for("three-valleys", 5, startup_hours),
+        false,
+        startup_hours,
+    );
+    let mut tv_intel_desk = theater_ui::TheaterDesk::new_with_duration(
+        &three_valleys,
+        &save_for("three-valleys-intel", 7, startup_hours),
+        true,
+        startup_hours,
+    );
+    let mut skerry_desk = theater_ui::TheaterDesk::new_with_duration(
+        &skerry,
+        &save_for("skerry-strait", 6, startup_hours),
+        false,
+        startup_hours,
+    );
+    let mut narvik_desk = theater_ui::TheaterDesk::new_with_duration(
+        &narvik,
+        &save_for("narvik-1940", 7, startup_hours),
+        true,
+        startup_hours,
+    );
     narvik_desk.is_standalone = true;
-    let mut meuse_desk =
-        theater_ui::TheaterDesk::new(&meuse, "www-meuse-scheldt-1940-v7.json", true);
+    let mut meuse_desk = theater_ui::TheaterDesk::new_with_duration(
+        &meuse,
+        &save_for("meuse-scheldt-1940", 7, startup_hours),
+        true,
+        startup_hours,
+    );
     meuse_desk.is_standalone = true;
 
     let mut active = usize::from(super::flag("--region"));
@@ -586,7 +856,11 @@ pub async fn run() {
     let paper = map::paper();
     let mut screen = Vec2::ZERO;
     let mut lesson: Option<tutorial::Lesson> = None;
-    let mut content_ui = content_panel::ContentOverlay::default();
+    let mut content_ui = content_panel::ContentOverlay {
+        long_mode: startup_hours > END,
+        ..Default::default()
+    };
+    let mut a11y_ui = a11y_panel::A11yOverlay::default();
     loop {
         let size = vec2(screen_width(), screen_height()).max(Vec2::ONE);
         let s = (size.x / 1280.).min(size.y / 720.);
@@ -610,11 +884,29 @@ pub async fn run() {
         clear_background(color(INK));
         set_camera(&screen_camera(size, s));
 
-        if !content_ui.open && lesson.is_none() && is_key_pressed(KeyCode::L) {
+        if !content_ui.open && !a11y_ui.open && lesson.is_none() && is_key_pressed(KeyCode::L) {
             let next = if fonts.loc.code() == "es" { "en" } else { "es" };
             fonts.set_locale(build_locale(next, &mod_locales));
         }
-        let open_overlay = content_ui.open;
+        let mut opened_a11y_this_frame = false;
+        if !content_ui.open
+            && !a11y_ui.open
+            && lesson.is_none()
+            && (is_key_pressed(KeyCode::A) || is_key_pressed(KeyCode::F2))
+        {
+            campaigns[active].speed = 0;
+            tv_desk.speed = 0;
+            tv_intel_desk.speed = 0;
+            skerry_desk.speed = 0;
+            narvik_desk.speed = 0;
+            meuse_desk.speed = 0;
+            if let Some((_, _, desk, _)) = &mut custom_bundle {
+                desk.speed = 0;
+            }
+            a11y_ui.open = true;
+            opened_a11y_this_frame = true;
+        }
+        let open_overlay = content_ui.open || a11y_ui.open;
         let frame_mouse = if open_overlay { vec2(-1., -1.) } else { mouse };
 
         let mut want_scenarios = false;
@@ -883,7 +1175,12 @@ pub async fn run() {
             if let Some(lang) = act.set_lang {
                 fonts.set_locale(build_locale(lang, &mod_locales));
             }
+            if act.open_a11y {
+                a11y_ui.open = true;
+                opened_a11y_this_frame = true;
+            }
             if let Some(target) = act.launch {
+                let desired_h = if content_ui.long_mode { LONG_END } else { END };
                 match target {
                     content_panel::LaunchTarget::KestrelLocal => {
                         active = 0;
@@ -893,22 +1190,68 @@ pub async fn run() {
                         active = 1;
                         mode = Mode::Kestrel;
                     }
-                    content_panel::LaunchTarget::ThreeValleys => mode = Mode::ThreeValleys,
-                    content_panel::LaunchTarget::SkerryStrait => mode = Mode::SkerryStrait,
+                    content_panel::LaunchTarget::ThreeValleys => {
+                        if tv_desk.game.end_hour != desired_h {
+                            tv_desk = theater_ui::TheaterDesk::new_with_duration(
+                                &three_valleys,
+                                &save_for("three-valleys", 5, desired_h),
+                                false,
+                                desired_h,
+                            );
+                        }
+                        mode = Mode::ThreeValleys;
+                    }
+                    content_panel::LaunchTarget::SkerryStrait => {
+                        if skerry_desk.game.end_hour != desired_h {
+                            skerry_desk = theater_ui::TheaterDesk::new_with_duration(
+                                &skerry,
+                                &save_for("skerry-strait", 6, desired_h),
+                                false,
+                                desired_h,
+                            );
+                        }
+                        mode = Mode::SkerryStrait;
+                    }
                     content_panel::LaunchTarget::ThreeValleysIntel => {
-                        mode = Mode::ThreeValleysIntel
+                        if tv_intel_desk.game.end_hour != desired_h {
+                            tv_intel_desk = theater_ui::TheaterDesk::new_with_duration(
+                                &three_valleys,
+                                &save_for("three-valleys-intel", 7, desired_h),
+                                true,
+                                desired_h,
+                            );
+                        }
+                        mode = Mode::ThreeValleysIntel;
                     }
                     content_panel::LaunchTarget::Narvik1940 => {
+                        if narvik_desk.game.end_hour != desired_h {
+                            narvik_desk = theater_ui::TheaterDesk::new_with_duration(
+                                &narvik,
+                                &save_for("narvik-1940", 7, desired_h),
+                                true,
+                                desired_h,
+                            );
+                            narvik_desk.is_standalone = true;
+                        }
                         mode = Mode::Narvik1940;
-                        narvik_desk.notify(
-                            "Narvik 1940 (v7). Allied Norway & Britain vs Germany · [N] Naval · [I] Intel.",
-                        );
+                        narvik_desk.notify(format!(
+                            "Narvik 1940 ({desired_h}h, v7). Allied Norway & Britain vs Germany."
+                        ));
                     }
                     content_panel::LaunchTarget::Meuse1940 => {
+                        if meuse_desk.game.end_hour != desired_h {
+                            meuse_desk = theater_ui::TheaterDesk::new_with_duration(
+                                &meuse,
+                                &save_for("meuse-scheldt-1940", 7, desired_h),
+                                true,
+                                desired_h,
+                            );
+                            meuse_desk.is_standalone = true;
+                        }
                         mode = Mode::Meuse1940;
-                        meuse_desk.notify(
-                            "Meuse & Scheldt 1940 (v7). Western Allies vs Germany · [D] Diplomacy · [I] Intel.",
-                        );
+                        meuse_desk.notify(format!(
+                            "Meuse & Scheldt 1940 ({desired_h}h, v7). Western Allies vs Germany."
+                        ));
                     }
                     content_panel::LaunchTarget::ExampleOrCustomMod => {
                         if custom_bundle.is_none() {
@@ -937,6 +1280,25 @@ pub async fn run() {
             }
             if act.close {
                 content_ui.open = false;
+            }
+        }
+        if a11y_ui.open && !opened_a11y_this_frame {
+            let act = a11y_panel::draw(&mut a11y_ui, &fonts, mouse);
+            if let Some(next_prefs) = act.prefs_changed {
+                set_a11y(next_prefs);
+            }
+            if let Some(lang) = act.set_lang {
+                fonts.set_locale(build_locale(lang, &mod_locales));
+            }
+            if act.start_tutorial {
+                active = 0;
+                mode = Mode::Kestrel;
+                campaigns[0].speed = 0;
+                campaigns[0].drag = None;
+                lesson = Some(tutorial::Lesson::new(&w));
+            }
+            if act.close {
+                a11y_ui.open = false;
             }
         }
         // Mask the overscan if the window isn't 16:9.

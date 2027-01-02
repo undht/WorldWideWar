@@ -4,7 +4,7 @@ use super::theater_ui::{DiploTab, TheaterDesk};
 use super::*;
 use frontier::diplomacy::{
     ALLIANCE_COST, CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign,
-    EMBARGO_COST, END, LEAVE_ALLIANCE_COST, PolicyKind, REQUISITION_COST, TerritoryTerm, Theater,
+    EMBARGO_COST, LEAVE_ALLIANCE_COST, PolicyKind, REQUISITION_COST, TerritoryTerm, Theater,
     TradeGood, WAR_COST, WAR_ECONOMY_COST,
 };
 use frontier::world::ProvinceId;
@@ -157,11 +157,13 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
 
     // Footer feedback strip.
     fill(Rect::new(118., 630., 1046., 36.), INK);
-    let (note, tint) = if d.game.hour >= END {
-        (
-            "Campaign ended at H72. Restart to negotiate new actions.",
-            DIM,
-        )
+    let end_msg;
+    let (note, tint) = if d.game.hour >= d.game.end_hour {
+        end_msg = format!(
+            "Campaign ended at H{}. Restart to negotiate new actions.",
+            d.game.end_hour
+        );
+        (end_msg.as_str(), DIM)
     } else if get_time() < d.notice && d.note.starts_with("Refused:") {
         (d.note.as_str(), RED)
     } else if get_time() < d.notice {
@@ -185,7 +187,7 @@ fn draw_relations(
     let g = &d.game;
     let player = d.local_player();
     let pstate = g.country_state(player).unwrap();
-    let live = g.hour < END;
+    let live = g.hour < g.end_hour;
 
     // Alliance banner.
     let alliance_text = if let Some(aid) = g.alliance_of(player) {
@@ -445,7 +447,7 @@ fn draw_trade(
 ) {
     let g = &d.game;
     let player = d.local_player();
-    let live = g.hour < END;
+    let live = g.hour < g.end_hour;
 
     // Stocks header.
     text(
@@ -677,7 +679,7 @@ fn draw_peace(
 ) {
     let g = &d.game;
     let player = d.local_player();
-    let live = g.hour < END;
+    let live = g.hour < g.end_hour;
 
     let player_wars: Vec<_> = g
         .wars

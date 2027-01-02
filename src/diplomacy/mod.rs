@@ -39,6 +39,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: u8 = 5;
 pub const END: u32 = 72;
+pub const LONG_END: u32 = 336;
+pub const MIN_CAMPAIGN_HOURS: u32 = 24;
+pub const MAX_CAMPAIGN_HOURS: u32 = 4320;
 pub const POLITICAL_CAP: u32 = 60;
 pub const ALLIANCE_COST: u32 = 3;
 pub const LEAVE_ALLIANCE_COST: u32 = 3;
@@ -48,6 +51,14 @@ pub const WAR_ECONOMY_COST: u32 = 8;
 pub const REQUISITION_COST: u32 = 4;
 pub const REQUISITION_COOLDOWN: u32 = 6;
 pub const DEFAULT_TRUCE_HOURS: u32 = 12;
+
+fn default_end_hour() -> u32 {
+    END
+}
+
+fn is_default_end_hour(h: &u32) -> bool {
+    *h == END
+}
 
 /// Generalized per-country staff state with no fixed brigade count.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,20 +184,46 @@ pub struct DiplomaticCampaign {
     pub maritime: Option<MaritimeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intel: Option<IntelState>,
+    #[serde(
+        default = "default_end_hour",
+        skip_serializing_if = "is_default_end_hour"
+    )]
+    pub end_hour: u32,
 }
 
 impl DiplomaticCampaign {
     pub fn new(theater: &Theater, seed: u32, player: CountryId) -> Self {
-        Self::build(theater, seed, player, false)
+        Self::build(theater, seed, player, false, theater.duration_hours())
     }
 
     /// Create a v7 campaign with fog of war, reconnaissance, allied shared
     /// sight, and coalition target coordination enabled.
     pub fn new_intel(theater: &Theater, seed: u32, player: CountryId) -> Self {
-        Self::build(theater, seed, player, true)
+        Self::build(theater, seed, player, true, theater.duration_hours())
     }
 
-    fn build(theater: &Theater, seed: u32, player: CountryId, enable_intel: bool) -> Self {
+    /// Create a multi-country campaign with an explicit duration (`24..=4320` hours).
+    pub fn new_with_duration(
+        theater: &Theater,
+        seed: u32,
+        player: CountryId,
+        enable_intel: bool,
+        end_hour: u32,
+    ) -> Self {
+        Self::build(theater, seed, player, enable_intel, end_hour)
+    }
+
+    fn build(
+        theater: &Theater,
+        seed: u32,
+        player: CountryId,
+        enable_intel: bool,
+        end_hour: u32,
+    ) -> Self {
+        assert!(
+            (MIN_CAMPAIGN_HOURS..=MAX_CAMPAIGN_HOURS).contains(&end_hour),
+            "campaign end_hour {end_hour} outside {MIN_CAMPAIGN_HOURS}..={MAX_CAMPAIGN_HOURS}"
+        );
         assert!(
             theater.country(player).is_some(),
             "player country {:?} not in theater",
@@ -286,6 +323,7 @@ impl DiplomaticCampaign {
             orders: Vec::new(),
             maritime: has_maritime.then(|| MaritimeState::from_theater(theater)),
             intel: enable_intel.then(|| IntelState::from_theater(theater)),
+            end_hour,
         };
         for al in theater.initial_alliances() {
             let alliance_id = AllianceId(game.alloc_id());
@@ -376,17 +414,15 @@ impl DiplomaticCampaign {
         if !version_ok
             || saved.intel.is_some() != is_intel
             || saved.maritime.is_some() != theater.has_maritime()
-            || saved.hour > END
+            || !(MIN_CAMPAIGN_HOURS..=MAX_CAMPAIGN_HOURS).contains(&saved.end_hour)
+            || saved.hour > saved.end_hour
             || saved.scenario != theater.name()
             || theater.country(saved.player).is_none()
         {
             return None;
         }
-        let mut replay = if is_intel {
-            Self::new_intel(theater, saved.seed, saved.player)
-        } else {
-            Self::new(theater, saved.seed, saved.player)
-        };
+        let mut replay =
+            Self::new_with_duration(theater, saved.seed, saved.player, is_intel, saved.end_hour);
         let mut journal = saved.orders.iter().peekable();
         for h in 0..=saved.hour {
             while journal.peek().is_some_and(|rec| rec.hour == h) {

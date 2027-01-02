@@ -7,7 +7,7 @@ use super::*;
 use frontier::{
     diplomacy::{
         AIR_WING_COST_STOCK, AMPHIBIOUS_PENALTY, AirMissionKind, AirZone, CONVOY_BUILD_COUNT,
-        CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, CountryId, DiplomacyAction, END, ESCORT_COST_STOCK,
+        CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, CountryId, DiplomacyAction, ESCORT_COST_STOCK,
         RAIDER_COST_STOCK, Theater,
     },
     network::{self, Weather},
@@ -101,7 +101,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         return;
     }
 
-    let live = d.game.hour < END;
+    let live = d.game.hour < d.game.end_hour;
     let mut pending: Option<DiplomacyAction> = None;
 
     // Top KPI & Fleet Pool Strip (y = 124..198).

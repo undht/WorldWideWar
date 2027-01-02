@@ -1,3 +1,4 @@
+pub mod accessibility;
 pub mod campaign;
 pub mod content;
 pub mod diplomacy;

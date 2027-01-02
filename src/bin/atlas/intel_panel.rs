@@ -3,7 +3,7 @@
 use super::theater_ui::{TheaterDesk, TheaterMenu};
 use super::*;
 use frontier::diplomacy::{
-    CountryId, DiplomacyAction, END, IntelView, RECON_COST_PC, RECON_DURATION_HOURS, SightSource,
+    CountryId, DiplomacyAction, IntelView, RECON_COST_PC, RECON_DURATION_HOURS, SightSource,
     Theater,
 };
 use frontier::world::ProvinceId;
@@ -57,7 +57,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     };
     let view = IntelView::from_campaign(t, &d.game, player);
     let pc = view.own_country.political;
-    let live = d.game.hour < END;
+    let live = d.game.hour < d.game.end_hour;
 
     text(&f.serif, f.tr("intel.title"), 118., 89., 33, LIGHT);
     let hr = format!("{:02}", d.game.hour);

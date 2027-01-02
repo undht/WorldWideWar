@@ -88,6 +88,63 @@ fn crosses_view(a: Vec2, b: Vec2) -> bool {
         && a.y.min(b.y) <= VIEW.bottom() + 6.
 }
 
+pub(super) fn hatch_cell(
+    triangles: &[[Vec2; 3]],
+    bounds: Rect,
+    proj: &impl Fn(Vec2) -> Vec2,
+    step: f32,
+    col: Color,
+    cross: bool,
+) {
+    let passes: &[(f32, f32)] = if cross {
+        &[(1., 1.), (1., -1.)]
+    } else {
+        &[(1., 1.)]
+    };
+    for &(nx, ny) in passes {
+        let corners = [
+            nx * bounds.x + ny * bounds.y,
+            nx * (bounds.x + bounds.w) + ny * bounds.y,
+            nx * bounds.x + ny * (bounds.y + bounds.h),
+            nx * (bounds.x + bounds.w) + ny * (bounds.y + bounds.h),
+        ];
+        let lo = corners.into_iter().fold(f32::INFINITY, f32::min);
+        let hi = corners.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let k0 = (lo / step).ceil() as i32;
+        let k1 = (hi / step).floor() as i32;
+        for k in k0..=k1 {
+            let level = k as f32 * step;
+            for &[a, b, c] in triangles {
+                let verts = [a, b, c];
+                let d = [
+                    nx * a.x + ny * a.y - level,
+                    nx * b.x + ny * b.y - level,
+                    nx * c.x + ny * c.y - level,
+                ];
+                let mut hits = [Vec2::ZERO; 2];
+                let mut count = 0;
+                for &(i, j) in &[(0, 1), (1, 2), (2, 0)] {
+                    let (di, dj) = (d[i], d[j]);
+                    if (di < 0.) != (dj < 0.) && (dj - di).abs() > 1e-4 {
+                        let t = -di / (dj - di);
+                        if count < 2 {
+                            hits[count] = verts[i].lerp(verts[j], t);
+                            count += 1;
+                        }
+                    }
+                }
+                if count == 2 {
+                    let p0 = proj(hits[0]);
+                    let p1 = proj(hits[1]);
+                    if crosses_view(p0, p1) {
+                        draw_line(p0.x, p0.y, p1.x, p1.y, 1.4, col);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn background(w: &World, a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>) {
     let cam = &d.cam;
     let proj = |p| cam.project(p);
@@ -114,6 +171,24 @@ fn background(w: &World, a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>
         let c = Color::new(c.r + shade, c.g + shade, c.b + shade, 1.);
         for &[x, y, z] in &cell.triangles {
             draw_triangle(proj(x), proj(y), proj(z), c);
+        }
+        if a11y_non_color() && !d.terrain {
+            let ctrl = d.game.control[&cell.id];
+            if ctrl != Some(Country::Alder) {
+                let hatch_col = if ctrl == Some(Country::Veyra) {
+                    Color::new(0.28, 0.08, 0.05, 0.34)
+                } else {
+                    Color::new(0.22, 0.18, 0.08, 0.32)
+                };
+                hatch_cell(
+                    &cell.triangles,
+                    cell.bounds,
+                    &proj,
+                    14.,
+                    hatch_col,
+                    ctrl.is_none(),
+                );
+            }
         }
     }
     let s = cam.scale();
@@ -443,6 +518,9 @@ pub(super) fn draw(
         if selected {
             draw_circle_lines(p.x, p.y, 16., 3., color(INK));
             draw_circle_lines(p.x, p.y, 13., 3., color(BRASS));
+            if d.keyboard_focus {
+                outline(Rect::new(p.x - 19., p.y - 19., 38., 38.), 2., BRASS);
+            }
         }
         if id == w.objective() {
             draw_circle(p.x, p.y, 10., color(INK));
@@ -461,6 +539,23 @@ pub(super) fn draw(
             fill(Rect::new(p.x - 8., p.y - 8., 16., 16.), INK);
             fill(Rect::new(p.x - 5., p.y - 5., 10., 10.), LIGHT);
             fill(Rect::new(p.x - 3., p.y - 3., 6., 6.), marker(c));
+        } else if a11y_non_color() && c == Some(Country::Veyra) {
+            let pts_o = [
+                p + vec2(0., -8.),
+                p + vec2(8., 0.),
+                p + vec2(0., 8.),
+                p + vec2(-8., 0.),
+            ];
+            let pts_i = [
+                p + vec2(0., -5.),
+                p + vec2(5., 0.),
+                p + vec2(0., 5.),
+                p + vec2(-5., 0.),
+            ];
+            draw_triangle(pts_o[0], pts_o[1], pts_o[2], color(INK));
+            draw_triangle(pts_o[0], pts_o[2], pts_o[3], color(INK));
+            draw_triangle(pts_i[0], pts_i[1], pts_i[2], color(marker(c)));
+            draw_triangle(pts_i[0], pts_i[2], pts_i[3], color(marker(c)));
         } else if regional && id.0 >= 1000 && !important && !focus {
             if d.terrain && zoom >= 1.25 {
                 let terrain = w.province(id).unwrap().terrain;
@@ -502,14 +597,36 @@ pub(super) fn draw(
     for (priority, cell) in labels {
         let p = d.cam.project(cell.center);
         let id = cell.id;
-        let name = &w.province(id).unwrap().name;
-        let label = if d.supply {
+        let prov = w.province(id).unwrap();
+        let name = &prov.name;
+        let base_label = if d.supply {
             format!("{}  {name}", id.0)
         } else {
             name.clone()
         };
-        let width = measure_text(&label, Some(&f.bold), size, 1.).width + 14.;
-        let r = Rect::new(p.x - width / 2., p.y - 35., width, 22.);
+        let label = if a11y_non_color() {
+            let ftag = match g.control[&id] {
+                Some(Country::Alder) => "AL",
+                Some(Country::Veyra) => "VY",
+                None => "--",
+            };
+            if d.terrain {
+                let ttag = match prov.terrain {
+                    Terrain::Plains => "P",
+                    Terrain::Forest => "F",
+                    Terrain::Hills => "H",
+                    Terrain::Urban => "U",
+                };
+                format!("{base_label} [{ftag}/{ttag}]")
+            } else {
+                format!("{base_label} [{ftag}]")
+            }
+        } else {
+            base_label
+        };
+        let width = text_width(&f.bold, &label, size) + 14.;
+        let ph = (22. * ui_scale()).round();
+        let r = Rect::new(p.x - width / 2., p.y - 13. - ph, width, ph);
         if priority > 0 && occupied.iter().any(|o| o.overlaps(&r)) {
             continue;
         }
@@ -521,15 +638,20 @@ pub(super) fn draw(
             &f.bold,
             &label,
             p.x,
-            p.y - 19.,
+            r.y + r.h / 2. + scaled_size(size) as f32 * 0.34,
             size,
             if selected { BRASS } else { INK },
         );
     }
     for (q, badge) in badges {
         unit_badge(q, badge.side, badge.selected);
-        if g.operations.is_some() && supply[badge.first].path.is_empty() {
+        let is_cut = g.operations.is_some() && supply[badge.first].path.is_empty();
+        if is_cut {
             outline(Rect::new(q.x - 24., q.y - 13., 48., 26.), 2., RED);
+            if a11y_non_color() {
+                fill(Rect::new(q.x - 16., q.y + 13., 32., 13.), INK);
+                center(&f.bold, "CUT", q.x, q.y + 23., 10, RED);
+            }
         }
         let count;
         let label = if badge.count == 1 {

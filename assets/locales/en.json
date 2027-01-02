@@ -221,6 +221,24 @@
     "mp.reconnected": "Reconnected at H{hour} · SHA-256 verified.",
     "mp.sent": "Order sent to server (H{hour}).",
     "mp.rejected": "Server rejected: {reason}",
-    "mp.seat_locked": "Seat assigned by server."
+    "mp.seat_locked": "Seat assigned by server.",
+
+    "a11y.title": "Accessibility & Controls",
+    "a11y.subtitle": "Text scale, high contrast, non-color map cues, keyboard navigation and onboarding.",
+    "a11y.btn": "Access [A]",
+    "a11y.scale": "TEXT SCALE",
+    "a11y.high_contrast": "High contrast",
+    "a11y.non_color": "Non-color map cues",
+    "a11y.on": "ON",
+    "a11y.off": "OFF",
+    "a11y.save_prefs": "Save preferences",
+    "a11y.prefs_saved": "Saved to www-accessibility.json",
+    "a11y.prefs_err": "Failed to save preferences.",
+    "a11y.keyboard_title": "KEYBOARD CONTROLS",
+    "a11y.onboarding_title": "FIRST-SESSION ONBOARDING",
+    "a11y.start_tutorial": "Start F1 Supply Drill",
+    "long.toggle_72": "Duration: 72h",
+    "long.toggle_336": "Duration: 336h",
+    "long.day_hour": "DAY {day} · H{hour} / {end}"
   }
 }

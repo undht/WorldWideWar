@@ -26,10 +26,22 @@ jobs:
             target/release/desktop
             target/release/desktop.exe
           if-no-files-found: error
+      - name: Validate scenarios, locales, licenses and example mod
+        run: cargo run --locked --no-default-features --bin validate
       - name: Record headless timings
         run: cargo run --locked --release --no-default-features --bin bench
       - name: Stress the routing graph
         run: cargo test --release --locked --no-default-features --test region stress_25000 -- --ignored --nocapture
+      - name: Package and verify native release archive
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1; then PY=python3; else PY=python; fi
+          "$PY" tools/package_release.py --verify
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Release-${{ runner.os }}
+          path: target/release-pkg/
+          if-no-files-found: error
 
   exchange:
     needs: build

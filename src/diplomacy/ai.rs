@@ -3,8 +3,8 @@
 //! the exact same `DiplomacyAction`s available to a human player.
 use super::{
     ALLIANCE_COST, AirMissionKind, AirMissionOrder, AirZone, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL,
-    CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, END, IntelView,
-    PolicyKind, RECON_COST_PC, REQUISITION_COST, SeaLaneId, TerritoryTerm, Theater, TradeGood,
+    CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, IntelView, PolicyKind,
+    RECON_COST_PC, REQUISITION_COST, SeaLaneId, TerritoryTerm, Theater, TradeGood,
     WAR_ECONOMY_COST,
 };
 use crate::{
@@ -21,7 +21,7 @@ pub fn decide(
     game: &DiplomaticCampaign,
     actor: CountryId,
 ) -> Vec<DiplomacyAction> {
-    if game.hour >= END {
+    if game.hour >= game.end_hour {
         return Vec::new();
     }
     if game.intel.is_some() {
@@ -151,7 +151,7 @@ pub fn decide(
         } else {
             Technology::Radios
         };
-        if simulated.hour + tech.duration() < END {
+        if simulated.hour + tech.duration() < simulated.end_hour {
             push_legal(DiplomacyAction::Research(tech), &mut simulated);
         }
     }
@@ -668,7 +668,7 @@ fn plan_military(
                 .filter_map(|&(uid, at, _)| {
                     let (_, eta) = game.preview_move(theater, actor, uid, gap).ok()?;
                     let isolated = game.supply_path(theater, actor, at).is_none();
-                    (game.hour + eta <= END).then_some((isolated, eta, uid))
+                    (game.hour + eta <= game.end_hour).then_some((isolated, eta, uid))
                 })
                 .min()
                 .map(|(_, _, uid)| (uid, (), ()))
@@ -724,7 +724,7 @@ fn plan_military(
             .iter()
             .filter_map(|&(prio, target)| {
                 let (_, eta) = game.preview_move(theater, actor, uid, target).ok()?;
-                (game.hour + eta <= END).then_some((prio, eta, target))
+                (game.hour + eta <= game.end_hour).then_some((prio, eta, target))
             })
             .min();
         if let Some((_, _, target)) = best {
@@ -740,7 +740,7 @@ fn plan_military(
 /// Accepts ONLY `IntelView`, making hidden enemy movement, order, stock, or
 /// unwatched raider leaks structurally impossible.
 pub fn decide_with_intel(theater: &Theater, view: &IntelView) -> Vec<DiplomacyAction> {
-    if view.hour >= END {
+    if view.hour >= view.end_hour {
         return Vec::new();
     }
     let actor = view.viewer;
@@ -826,7 +826,7 @@ pub fn decide_with_intel(theater: &Theater, view: &IntelView) -> Vec<DiplomacyAc
         } else {
             Technology::Radios
         };
-        if view.hour + tech.duration() < END {
+        if view.hour + tech.duration() < view.end_hour {
             actions.push(DiplomacyAction::Research(tech));
         }
     }
@@ -1116,7 +1116,7 @@ fn plan_military_intel(theater: &Theater, view: &IntelView, actions: &mut Vec<Di
                 .filter_map(|&(uid, at, _)| {
                     let (_, eta) = view.preview_move(theater, uid, gap)?;
                     let isolated = !view.observed_supply_connected(theater, at);
-                    (view.hour + eta <= END).then_some((isolated, eta, uid))
+                    (view.hour + eta <= view.end_hour).then_some((isolated, eta, uid))
                 })
                 .min()
                 .map(|(_, _, uid)| (uid, (), ()))
@@ -1166,7 +1166,7 @@ fn plan_military_intel(theater: &Theater, view: &IntelView, actions: &mut Vec<Di
             .filter_map(
                 |&(target, visible, obs_enemy_str, is_focus, ally_heading)| {
                     let (_, eta) = view.preview_move(theater, uid, target)?;
-                    if view.hour + eta > END {
+                    if view.hour + eta > view.end_hour {
                         return None;
                     }
                     let already_claimed = claimed_targets.contains(&target);

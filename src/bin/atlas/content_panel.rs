@@ -19,6 +19,7 @@ pub(super) enum LaunchTarget {
 #[derive(Default)]
 pub(super) struct ContentOverlay {
     pub open: bool,
+    pub long_mode: bool,
     pub last_status: Option<(bool, String, Vec<String>)>,
 }
 
@@ -60,6 +61,7 @@ pub(super) struct ContentAction {
     pub close: bool,
     pub launch: Option<LaunchTarget>,
     pub set_lang: Option<&'static str>,
+    pub open_a11y: bool,
 }
 
 fn trim_chars(s: &str, max: usize) -> String {
@@ -82,6 +84,7 @@ pub(super) fn draw(
         close: false,
         launch: None,
         set_lang: None,
+        open_a11y: false,
     };
 
     draw_rectangle(0., 0., 1280., 720., Color::new(0.02, 0.06, 0.08, 0.80));
@@ -92,6 +95,31 @@ pub(super) fn draw(
 
     text(&f.serif, f.tr("content.title"), 118., 79., 31, LIGHT);
     text(&f.body, f.tr("content.subtitle"), 118., 102., 13, DIM);
+    let dur_lbl = if state.long_mode {
+        f.tr("long.toggle_336")
+    } else {
+        f.tr("long.toggle_72")
+    };
+    if button(
+        &f.bold,
+        m,
+        Rect::new(718., 59., 166., 38.),
+        dur_lbl,
+        state.long_mode,
+    ) {
+        state.long_mode = !state.long_mode;
+    }
+    if button(
+        &f.bold,
+        m,
+        Rect::new(894., 59., 142., 38.),
+        f.tr("a11y.btn"),
+        false,
+    ) {
+        act.open_a11y = true;
+        act.close = true;
+        return act;
+    }
     if button(
         &f.bold,
         m,

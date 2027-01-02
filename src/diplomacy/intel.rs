@@ -2,7 +2,7 @@
 //! observation separation (`IntelView`) for v7 campaigns.
 use super::{
     AirMissionKind, AirZone, Alliance, AllianceId, AllianceProposal, CountryId, CountryState,
-    DiplomaticCampaign, END, MaritimeCountry, PeaceProposal, SeaLaneId, Theater, TheaterUnit,
+    DiplomaticCampaign, MaritimeCountry, PeaceProposal, SeaLaneId, Theater, TheaterUnit,
     TradeAgreement, TradeGood, TradeOffer, Treaty, Truce, UnitId, War, WarId,
 };
 use crate::{
@@ -83,6 +83,7 @@ impl IntelState {
 pub struct IntelView {
     pub viewer: CountryId,
     pub hour: u32,
+    pub end_hour: u32,
     pub seed: u32,
     pub player: CountryId,
     pub own_country: CountryState,
@@ -247,6 +248,7 @@ impl IntelView {
         Self {
             viewer,
             hour: game.hour,
+            end_hour: game.end_hour,
             seed: game.seed,
             player: game.player,
             own_country,
@@ -337,7 +339,7 @@ impl IntelView {
         unit_id: UnitId,
         target: ProvinceId,
     ) -> Option<(Vec<ProvinceId>, u32)> {
-        if self.hour >= END {
+        if self.hour >= self.end_hour {
             return None;
         }
         let u = self.my_units.iter().find(|u| u.id == unit_id)?;

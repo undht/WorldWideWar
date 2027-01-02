@@ -111,6 +111,45 @@ fn synthetic() {
     report("Synthetic 25,000-node BFS", 1, &mut samples);
 }
 
+fn long_campaign() {
+    use frontier::diplomacy::{DiplomaticCampaign, LONG_END, Theater, ai};
+    let theater = Theater::narvik_1940().expect("narvik 1940");
+    let countries: Vec<_> = theater.countries().iter().map(|c| c.id).collect();
+    let p0 = countries[0];
+    let mut samples = Vec::with_capacity(LONG_END as usize * 3);
+    for run in 0..3 {
+        let mut game =
+            DiplomaticCampaign::new_with_duration(&theater, SEED + run, p0, true, LONG_END);
+        for _ in 0..LONG_END {
+            let start = Instant::now();
+            for &cid in &countries {
+                for act in ai::decide(&theater, &game, cid) {
+                    let _ = game.apply(&theater, cid, act);
+                }
+            }
+            game.tick(&theater);
+            black_box(&game);
+            samples.push(start.elapsed().as_nanos());
+        }
+        assert_eq!(game.hour, LONG_END);
+    }
+    let measured = &mut samples[LONG_END as usize..];
+    measured.sort_unstable();
+    let seconds = measured.iter().sum::<u128>() as f64 / 1e9;
+    println!(
+        "Long Narvik 1940 (v7, 3 AI, 336h): runs=2 ticks={} p50={:.2} us/tick p99={:.2} us/tick",
+        measured.len(),
+        percentile(measured, 50) as f64 / 1000.0,
+        percentile(measured, 99) as f64 / 1000.0,
+    );
+    if seconds > 0.0 {
+        println!(
+            "  timed throughput: {:.0} ticks/s",
+            measured.len() as f64 / seconds
+        );
+    }
+}
+
 fn main() {
     let cpu = std::fs::read_to_string("/proc/cpuinfo")
         .ok()
@@ -128,6 +167,10 @@ fn main() {
         std::env::consts::OS,
         cfg!(debug_assertions)
     );
+    if std::env::args().any(|a| a == "--long-campaign") {
+        long_campaign();
+        return;
+    }
     println!("seed={SEED} warmup={WARMUP} samples={SAMPLES} per run");
     kestrel(1);
     // Amortize clock overhead. Quantiles here describe per-game batch means.

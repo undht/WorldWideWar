@@ -221,6 +221,24 @@
     "mp.reconnected": "Reconectado en H{hour} · SHA-256 OK.",
     "mp.sent": "Orden enviada al servidor (H{hour}).",
     "mp.rejected": "Servidor rechazó: {reason}",
-    "mp.seat_locked": "Puesto asignado por el servidor."
+    "mp.seat_locked": "Puesto asignado por el servidor.",
+
+    "a11y.title": "Accesibilidad y controles",
+    "a11y.subtitle": "Escala de texto, alto contraste, símbolos sin color, teclado e inicio guiado.",
+    "a11y.btn": "Acceso [A]",
+    "a11y.scale": "ESCALA DE TEXTO",
+    "a11y.high_contrast": "Alto contraste",
+    "a11y.non_color": "Símbolos sin color",
+    "a11y.on": "SÍ",
+    "a11y.off": "NO",
+    "a11y.save_prefs": "Guardar preferencias",
+    "a11y.prefs_saved": "Guardado en www-accessibility.json",
+    "a11y.prefs_err": "No se pudieron guardar.",
+    "a11y.keyboard_title": "ATAJOS DE TECLADO",
+    "a11y.onboarding_title": "PRIMEROS PASOS",
+    "a11y.start_tutorial": "Iniciar práctica F1",
+    "long.toggle_72": "Duración: 72h",
+    "long.toggle_336": "Duración: 336h",
+    "long.day_hour": "DÍA {day} · H{hour} / {end}"
   }
 }

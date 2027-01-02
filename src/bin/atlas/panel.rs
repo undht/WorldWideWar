@@ -25,6 +25,14 @@ fn save_slot(d: &Desk) -> PathBuf {
         },
     )
 }
+pub(super) fn save_campaign(d: &mut Desk, f: &Type) {
+    let s = if std::fs::write(save_slot(d), d.game.encode()).is_ok() {
+        f.tr("bar.save_ok")
+    } else {
+        f.tr("bar.save_err")
+    };
+    d.notify(s);
+}
 fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
     fill(Rect::new(0., 0., 1280., 68.), INK);
     line(vec2(0., 67.), vec2(1280., 67.), 2., 0xbb995b);
@@ -116,12 +124,7 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         f.tr("bar.save"),
         false,
     ) {
-        let s = if std::fs::write(save_slot(d), d.game.encode()).is_ok() {
-            f.tr("bar.save_ok")
-        } else {
-            f.tr("bar.save_err")
-        };
-        d.notify(s)
+        save_campaign(d, f);
     }
     if button(
         &f.bold,
@@ -474,7 +477,7 @@ fn command(
         } else {
             s.reason.clone()
         };
-        let size = if measure_text(&desc, Some(&f.body), 15, 1.).width > 294. {
+        let size = if text_width(&f.body, &desc, 15) > 294. {
             13
         } else {
             15
@@ -740,7 +743,7 @@ pub(super) fn draw(
     } else {
         "Railway north    /    Valley road south    /    Rail cut H22–30".into()
     };
-    let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
+    let width = text_width(&f.bold, &legend, 14) + 26.;
     fill(Rect::new(16., 596., width.min(710.), 34.), INK);
     text(&f.bold, &legend, 29., 618., 14, LIGHT);
     if button(
@@ -793,18 +796,19 @@ pub(super) fn draw(
     } else {
         "Hold Kestrel Crossing at H72. Pick a brigade and a province to issue orders.".into()
     };
-    let size = if measure_text(&msg, Some(&f.bold), 16, 1.).width > 600. {
+    let size = if text_width(&f.bold, &msg, 16) > 600. {
         14
     } else {
         16
     };
     text(&f.bold, &msg, 134., 677., size, LIGHT);
-    text(
+    text_fit(
         &f.body,
         f.tr("footer.controls_kestrel"),
         134.,
         701.,
         13,
+        600.,
         DIM,
     );
     if g.operations.is_some() {

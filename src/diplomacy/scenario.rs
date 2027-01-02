@@ -130,6 +130,8 @@ pub struct ScenarioMetadata {
     pub sources: Vec<String>,
     #[serde(default)]
     pub default_intel: bool,
+    #[serde(default)]
+    pub duration_hours: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +230,19 @@ impl Theater {
                 "/name".into(),
                 "SCENARIO_NAME",
                 "scenario name cannot be empty".into(),
+            ));
+        }
+        if let Some(h) = metadata.as_ref().and_then(|m| m.duration_hours)
+            && !(super::MIN_CAMPAIGN_HOURS..=super::MAX_CAMPAIGN_HOURS).contains(&h)
+        {
+            errors.push((
+                "/metadata/duration_hours".into(),
+                "SCENARIO_DURATION",
+                format!(
+                    "duration_hours {h} must be between {} and {}",
+                    super::MIN_CAMPAIGN_HOURS,
+                    super::MAX_CAMPAIGN_HOURS
+                ),
             ));
         }
         if raw_countries.len() < 2 {
@@ -702,6 +717,13 @@ impl Theater {
 
     pub fn metadata(&self) -> Option<&ScenarioMetadata> {
         self.metadata.as_ref()
+    }
+
+    pub fn duration_hours(&self) -> u32 {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.duration_hours)
+            .unwrap_or(super::END)
     }
 
     pub fn initial_alliances(&self) -> &[InitialAllianceSpec] {

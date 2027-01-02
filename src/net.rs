@@ -2,7 +2,8 @@
 //! reconnectable seat reservation, SHA-256 canonical state verification, and
 //! non-blocking TCP client (zero extra dependencies, independent of rendering).
 use crate::diplomacy::{
-    CountryId, DiplomacyAction, DiplomaticCampaign, END, RecordedAction, Theater, ai,
+    CountryId, DiplomacyAction, DiplomaticCampaign, END, MAX_CAMPAIGN_HOURS, MIN_CAMPAIGN_HOURS,
+    RecordedAction, Theater, ai,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -563,7 +564,7 @@ impl ServerState {
 
     fn handle_submit(&mut self, seat_idx: usize, seq: u64, action: DiplomacyAction) {
         let actor = self.seats[seat_idx].country;
-        if self.game.hour >= self.cfg.max_hour || self.game.hour >= END {
+        if self.game.hour >= self.cfg.max_hour || self.game.hour >= self.game.end_hour {
             self.send_to_seat(
                 seat_idx,
                 &ServerMsg::CommandRejected {
@@ -664,7 +665,7 @@ impl ServerState {
     }
 
     fn should_tick(&self) -> bool {
-        if self.game.hour >= self.cfg.max_hour || self.game.hour >= END {
+        if self.game.hour >= self.cfg.max_hour || self.game.hour >= self.game.end_hour {
             return false;
         }
         match self.cfg.mode {
@@ -766,11 +767,17 @@ impl ServerHandle {
     pub fn spawn(cfg: ServerConfig) -> Result<Self, String> {
         let theater = cfg.scenario.load_theater()?;
         let canonical_player = theater.countries()[0].id;
-        let game = if cfg.intel {
-            DiplomaticCampaign::new_intel(&theater, cfg.seed, canonical_player)
-        } else {
-            DiplomaticCampaign::new(&theater, cfg.seed, canonical_player)
-        };
+        let end_hour = cfg
+            .max_hour
+            .max(theater.duration_hours())
+            .clamp(MIN_CAMPAIGN_HOURS, MAX_CAMPAIGN_HOURS);
+        let game = DiplomaticCampaign::new_with_duration(
+            &theater,
+            cfg.seed,
+            canonical_player,
+            cfg.intel,
+            end_hour,
+        );
         let listener = TcpListener::bind(&cfg.bind).map_err(|e| format!("bind failed: {e}"))?;
         listener
             .set_nonblocking(true)
