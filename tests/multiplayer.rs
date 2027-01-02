@@ -395,17 +395,18 @@ fn dedicated_server_and_mp_client_binaries_complete_reconnect_session() {
 
     let c1_out = c1.wait_with_output().unwrap();
     let c2_out = c2.wait_with_output().unwrap();
+    if !c1_out.status.success() || !c2_out.status.success() {
+        let _ = srv.kill();
+        let _ = srv.wait();
+        panic!(
+            "client failed: c1={} ({}) c2={} ({})",
+            c1_out.status,
+            String::from_utf8_lossy(&c1_out.stdout),
+            c2_out.status,
+            String::from_utf8_lossy(&c2_out.stdout),
+        );
+    }
     let srv_status = srv.wait().unwrap();
-    assert!(
-        c1_out.status.success(),
-        "c1 failed: {}",
-        String::from_utf8_lossy(&c1_out.stdout)
-    );
-    assert!(
-        c2_out.status.success(),
-        "c2 failed: {}",
-        String::from_utf8_lossy(&c2_out.stdout)
-    );
     assert!(srv_status.success(), "server failed");
 
     let c2_stdout = String::from_utf8_lossy(&c2_out.stdout);

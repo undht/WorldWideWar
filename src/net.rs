@@ -821,6 +821,10 @@ impl ServerHandle {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // Accepted sockets can inherit non-blocking mode from the listener on Windows.
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
                             let _ = stream.set_nodelay(true);
                             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                             let conn_id = next_conn_id;
