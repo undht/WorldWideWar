@@ -115,7 +115,7 @@ pub(super) fn draw(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
 
     let action =
         |x, label, active| button(&f.bold, m, Rect::new(x, 540., 196., 44.), label, active);
-    if action(331., "Return to map", false) || is_key_pressed(KeyCode::Escape) {
+    if action(331., f.tr("summary.return_map"), false) || is_key_pressed(KeyCode::Escape) {
         d.summary = false;
         d.reports = false;
     }

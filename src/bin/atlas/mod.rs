@@ -1,3 +1,4 @@
+mod content_panel;
 mod diplomacy_panel;
 mod geometry;
 mod industry;
@@ -13,14 +14,17 @@ mod theater_ui;
 mod tutorial;
 use frontier::{
     campaign::{Campaign, END, SIDES},
+    content,
     diplomacy::Theater,
+    locale::{Locale, LocaleCatalog},
     network::{self, Delivery},
     opponent::{self, Policy},
     world::{Country, ProvinceId as Id, World},
 };
 use geometry::{Atlas, Camera};
 use macroquad::prelude::*;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 const VIEW: Rect = Rect::new(0., 68., 944., 580.);
 const LAYERS: Rect = Rect::new(16., 84., 713., 38.);
 const LENS: Rect = Rect::new(749., 84., 179., 38.);
@@ -71,9 +75,10 @@ struct Type {
     body: Font,
     bold: Font,
     serif: Font,
+    loc: Locale,
 }
 impl Type {
-    fn load() -> Self {
+    fn load(loc: Locale) -> Self {
         Self {
             body: load_ttf_font_from_bytes(include_bytes!(
                 "../../../assets/fonts/LiberationSans-Regular.ttf"
@@ -87,7 +92,17 @@ impl Type {
                 "../../../assets/fonts/LiberationSerif-Bold.ttf"
             ))
             .unwrap(),
+            loc,
         }
+    }
+    fn tr<'a>(&'a self, key: &'a str) -> &'a str {
+        self.loc.tr(key)
+    }
+    fn fmt(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.loc.fmt(key, args)
+    }
+    fn set_locale(&mut self, loc: Locale) {
+        self.loc = loc;
     }
 }
 fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, c: u32) {
@@ -147,6 +162,7 @@ struct Desk {
     terrain: bool,
     swap: bool,
     enter_diplomacy: bool,
+    open_scenarios: bool,
     regional: bool,
     game: Campaign,
     cam: Camera,
@@ -183,6 +199,7 @@ impl Desk {
             regional,
             swap: false,
             enter_diplomacy: false,
+            open_scenarios: false,
             cam: Camera::new(VIEW),
             unit: 0,
             target: w.objective(),
@@ -330,6 +347,7 @@ fn on_map(m: Vec2) -> bool {
     VIEW.contains(m)
         && !LAYERS.contains(m)
         && !LENS.contains(m)
+        && !panel::SCENARIOS_BTN.contains(m)
         && m.x < VIEW.w
         && m.y < VIEW.y + VIEW.h
 }
@@ -351,15 +369,19 @@ fn campaign_frame(
     fonts: &Type,
     paper: &Texture2D,
     mouse: Vec2,
+    overlay_open: bool,
 ) {
     let menu = d.menu;
-    let modal = d.summary || menu != Menu::None;
+    let modal = overlay_open || d.summary || menu != Menu::None;
     let hovered = if modal { None } else { d.pointer(a, mouse) };
     let supply = d.game.forecast(w);
     let preview = d.game.preview(w, d.game.player, d.unit, d.target).ok();
     map::draw(w, a, d, fonts, paper, hovered, &supply, preview.as_ref());
     let input = if modal { vec2(-1., -1.) } else { mouse };
     panel::draw(w, d, fonts, input, hovered, &supply, preview.as_ref());
+    if overlay_open {
+        return;
+    }
     match menu {
         Menu::Staff => staff::draw(d, fonts, mouse),
         Menu::Operations => operations::draw(w, d, fonts, mouse),
@@ -375,6 +397,81 @@ enum Mode {
     ThreeValleys,
     ThreeValleysIntel,
     SkerryStrait,
+    Narvik1940,
+    Meuse1940,
+    CustomMod,
+}
+
+fn atlas_for_theater(t: &Theater) -> Atlas {
+    let sites: Vec<_> = t.provinces().iter().map(|p| (p.id, p.center)).collect();
+    Atlas::from_sites(&sites)
+}
+
+fn build_locale(code: &str, mod_locales: &BTreeMap<String, LocaleCatalog>) -> Locale {
+    let mut loc = Locale::builtin(code).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    if let Some(ov) = mod_locales.get(code) {
+        loc.merge_overrides(ov);
+    }
+    if let Some(loc_path) = super::arg_value("--locale") {
+        let path = Path::new(&loc_path);
+        match content::validate_locale_file(path, &loc, false) {
+            Ok(cat) => loc.merge_overrides(&cat),
+            Err(report) => {
+                eprintln!("{report}");
+                std::process::exit(1);
+            }
+        }
+    }
+    loc
+}
+
+type ModBundle = (
+    Theater,
+    Atlas,
+    theater_ui::TheaterDesk,
+    BTreeMap<String, LocaleCatalog>,
+    String,
+);
+
+fn load_mod_bundle(dir: &Path) -> Result<ModBundle, content::ValidationReport> {
+    let loaded = content::load_mod_pack(dir)?;
+    let atlas = atlas_for_theater(&loaded.theater);
+    let save_name = format!("www-mod-{}-v7.json", loaded.manifest.id);
+    let mut desk = theater_ui::TheaterDesk::new(&loaded.theater, &save_name, true);
+    desk.is_standalone = true;
+    desk.notify(format!(
+        "{} (mod v{}) loaded.",
+        loaded.manifest.name, loaded.manifest.version
+    ));
+    let label = format!("{} (Mod)", loaded.manifest.name);
+    Ok((loaded.theater, atlas, desk, loaded.locales, label))
+}
+
+fn load_scenario_bundle(path: &Path) -> Result<ModBundle, content::ValidationReport> {
+    let theater = content::validate_theater_file(path)?;
+    let atlas = atlas_for_theater(&theater);
+    let slug: String = theater
+        .name()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let intel = theater.metadata().is_some_and(|m| m.default_intel);
+    let ver = if intel {
+        7
+    } else if theater.has_maritime() {
+        6
+    } else {
+        5
+    };
+    let save_name = format!("www-scenario-{slug}-v{ver}.json");
+    let mut desk = theater_ui::TheaterDesk::new(&theater, &save_name, intel);
+    desk.is_standalone = true;
+    let label = theater.name().to_owned();
+    Ok((theater, atlas, desk, BTreeMap::new(), label))
 }
 
 pub async fn run() {
@@ -383,19 +480,42 @@ pub async fn run() {
     let region = World::regional().expect("validated regional map");
     let regional_atlas = Atlas::new(&region);
     let three_valleys = Theater::three_valleys().expect("validated three-country scenario");
-    let tv_sites: Vec<_> = three_valleys
-        .provinces()
-        .iter()
-        .map(|p| (p.id, p.center))
-        .collect();
-    let tv_atlas = Atlas::from_sites(&tv_sites);
+    let tv_atlas = atlas_for_theater(&three_valleys);
     let skerry = Theater::skerry_strait().expect("validated maritime scenario");
-    let skerry_sites: Vec<_> = skerry
-        .provinces()
-        .iter()
-        .map(|p| (p.id, p.center))
-        .collect();
-    let skerry_atlas = Atlas::from_sites(&skerry_sites);
+    let skerry_atlas = atlas_for_theater(&skerry);
+    let narvik = Theater::narvik_1940().expect("validated Narvik 1940 scenario");
+    let narvik_atlas = atlas_for_theater(&narvik);
+    let meuse = Theater::low_countries_1940().expect("validated Meuse & Scheldt 1940 scenario");
+    let meuse_atlas = atlas_for_theater(&meuse);
+
+    let mut custom_bundle: Option<(Theater, Atlas, theater_ui::TheaterDesk, String)> = None;
+    let mut mod_locales: BTreeMap<String, LocaleCatalog> = BTreeMap::new();
+    let mut cli_custom_mode = false;
+    if let Some(mod_dir) = super::arg_value("--mod") {
+        match load_mod_bundle(Path::new(&mod_dir)) {
+            Ok((t, at, desk, locs, lbl)) => {
+                mod_locales = locs;
+                custom_bundle = Some((t, at, desk, lbl));
+                cli_custom_mode = true;
+            }
+            Err(report) => {
+                eprintln!("{report}");
+                std::process::exit(1);
+            }
+        }
+    } else if let Some(scen_path) = super::arg_value("--scenario") {
+        match load_scenario_bundle(Path::new(&scen_path)) {
+            Ok((t, at, desk, locs, lbl)) => {
+                mod_locales = locs;
+                custom_bundle = Some((t, at, desk, lbl));
+                cli_custom_mode = true;
+            }
+            Err(report) => {
+                eprintln!("{report}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let mut campaigns = [Desk::new(&w), Desk::new(&region)];
     let mut tv_desk =
@@ -403,8 +523,20 @@ pub async fn run() {
     let mut tv_intel_desk =
         theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-intel-v7.json", true);
     let mut skerry_desk = theater_ui::TheaterDesk::new(&skerry, "www-skerry-strait-v6.json", false);
+    let mut narvik_desk = theater_ui::TheaterDesk::new(&narvik, "www-narvik-1940-v7.json", true);
+    narvik_desk.is_standalone = true;
+    let mut meuse_desk =
+        theater_ui::TheaterDesk::new(&meuse, "www-meuse-scheldt-1940-v7.json", true);
+    meuse_desk.is_standalone = true;
+
     let mut active = usize::from(super::flag("--region"));
-    let mut mode = if super::flag("--intel") || super::flag("--fog") {
+    let mut mode = if cli_custom_mode {
+        Mode::CustomMod
+    } else if super::flag("--narvik") {
+        Mode::Narvik1940
+    } else if super::flag("--meuse") || super::flag("--low-countries") {
+        Mode::Meuse1940
+    } else if super::flag("--intel") || super::flag("--fog") {
         Mode::ThreeValleysIntel
     } else if super::flag("--maritime") || super::flag("--skerry") {
         Mode::SkerryStrait
@@ -418,10 +550,12 @@ pub async fn run() {
         mode = Mode::Kestrel;
         campaigns[active].speed = 2;
     }
-    let fonts = Type::load();
+    let start_lang = super::arg_value("--lang").unwrap_or_else(|| "en".into());
+    let mut fonts = Type::load(build_locale(&start_lang, &mod_locales));
     let paper = map::paper();
     let mut screen = Vec2::ZERO;
     let mut lesson: Option<tutorial::Lesson> = None;
+    let mut content_ui = content_panel::ContentOverlay::default();
     loop {
         let size = vec2(screen_width(), screen_height()).max(Vec2::ONE);
         let s = (size.x / 1280.).min(size.y / 720.);
@@ -432,11 +566,24 @@ pub async fn run() {
             tv_desk.cam.resize(VIEW);
             tv_intel_desk.cam.resize(VIEW);
             skerry_desk.cam.resize(VIEW);
+            narvik_desk.cam.resize(VIEW);
+            meuse_desk.cam.resize(VIEW);
+            if let Some((_, _, desk, _)) = &mut custom_bundle {
+                desk.cam.resize(VIEW);
+            }
             screen = size;
         }
         clear_background(color(INK));
         set_camera(&screen_camera(size, s));
 
+        if !content_ui.open && lesson.is_none() && is_key_pressed(KeyCode::L) {
+            let next = if fonts.loc.code() == "es" { "en" } else { "es" };
+            fonts.set_locale(build_locale(next, &mod_locales));
+        }
+        let open_overlay = content_ui.open;
+        let frame_mouse = if open_overlay { vec2(-1., -1.) } else { mouse };
+
+        let mut want_scenarios = false;
         match mode {
             Mode::ThreeValleys => {
                 if get_time() >= tv_desk.notice {
@@ -448,9 +595,13 @@ pub async fn run() {
                     &mut tv_desk,
                     &fonts,
                     &paper,
-                    mouse,
+                    frame_mouse,
+                    open_overlay,
                 );
-                if tv_desk.exit_to_kestrel {
+                if tv_desk.open_scenarios {
+                    tv_desk.open_scenarios = false;
+                    want_scenarios = true;
+                } else if tv_desk.exit_to_kestrel {
                     tv_desk.exit_to_kestrel = false;
                     mode = Mode::Kestrel;
                     campaigns[active]
@@ -479,9 +630,13 @@ pub async fn run() {
                     &mut tv_intel_desk,
                     &fonts,
                     &paper,
-                    mouse,
+                    frame_mouse,
+                    open_overlay,
                 );
-                if tv_intel_desk.exit_to_kestrel {
+                if tv_intel_desk.open_scenarios {
+                    tv_intel_desk.open_scenarios = false;
+                    want_scenarios = true;
+                } else if tv_intel_desk.exit_to_kestrel {
                     tv_intel_desk.exit_to_kestrel = false;
                     mode = Mode::Kestrel;
                     campaigns[active]
@@ -508,9 +663,13 @@ pub async fn run() {
                     &mut skerry_desk,
                     &fonts,
                     &paper,
-                    mouse,
+                    frame_mouse,
+                    open_overlay,
                 );
-                if skerry_desk.exit_to_kestrel {
+                if skerry_desk.open_scenarios {
+                    skerry_desk.open_scenarios = false;
+                    want_scenarios = true;
+                } else if skerry_desk.exit_to_kestrel {
                     skerry_desk.exit_to_kestrel = false;
                     mode = Mode::Kestrel;
                     campaigns[active]
@@ -519,6 +678,69 @@ pub async fn run() {
                     skerry_desk.switch_theater = false;
                     mode = Mode::ThreeValleys;
                     tv_desk.notify("Three Valleys (v5). Skerry Strait is paused.");
+                }
+            }
+            Mode::Narvik1940 => {
+                if get_time() >= narvik_desk.notice {
+                    narvik_desk.switch = None;
+                }
+                theater_ui::frame(
+                    &narvik,
+                    &narvik_atlas,
+                    &mut narvik_desk,
+                    &fonts,
+                    &paper,
+                    frame_mouse,
+                    open_overlay,
+                );
+                if narvik_desk.open_scenarios {
+                    narvik_desk.open_scenarios = false;
+                    want_scenarios = true;
+                } else if narvik_desk.exit_to_kestrel {
+                    narvik_desk.exit_to_kestrel = false;
+                    mode = Mode::Kestrel;
+                    campaigns[active].notify("Returned to Kestrel Crossing. Narvik 1940 paused.");
+                }
+            }
+            Mode::Meuse1940 => {
+                if get_time() >= meuse_desk.notice {
+                    meuse_desk.switch = None;
+                }
+                theater_ui::frame(
+                    &meuse,
+                    &meuse_atlas,
+                    &mut meuse_desk,
+                    &fonts,
+                    &paper,
+                    frame_mouse,
+                    open_overlay,
+                );
+                if meuse_desk.open_scenarios {
+                    meuse_desk.open_scenarios = false;
+                    want_scenarios = true;
+                } else if meuse_desk.exit_to_kestrel {
+                    meuse_desk.exit_to_kestrel = false;
+                    mode = Mode::Kestrel;
+                    campaigns[active]
+                        .notify("Returned to Kestrel Crossing. Meuse & Scheldt paused.");
+                }
+            }
+            Mode::CustomMod => {
+                if let Some((t, at, desk, _)) = &mut custom_bundle {
+                    if get_time() >= desk.notice {
+                        desk.switch = None;
+                    }
+                    theater_ui::frame(t, at, desk, &fonts, &paper, frame_mouse, open_overlay);
+                    if desk.open_scenarios {
+                        desk.open_scenarios = false;
+                        want_scenarios = true;
+                    } else if desk.exit_to_kestrel {
+                        desk.exit_to_kestrel = false;
+                        mode = Mode::Kestrel;
+                        campaigns[active].notify("Returned to Kestrel Crossing. Mod paused.");
+                    }
+                } else {
+                    mode = Mode::Kestrel;
                 }
             }
             Mode::Kestrel => {
@@ -541,18 +763,26 @@ pub async fn run() {
                         d.notify("Back to your campaign. Press Play to resume.");
                     }
                 } else {
-                    let open = d.menu == Menu::None
+                    let open_tut = !open_overlay
+                        && d.menu == Menu::None
                         && !d.summary
                         && (is_key_pressed(KeyCode::F1)
                             || (tutorial::TAB.contains(mouse)
                                 && is_mouse_button_pressed(MouseButton::Left)));
-                    if open {
+                    if open_tut {
                         d.speed = 0;
                         d.drag = None;
                         lesson = Some(tutorial::Lesson::new(&w));
                     }
-                    campaign_frame(world, atlas, d, &fonts, &paper, mouse);
-                    if d.enter_diplomacy {
+                    if !open_overlay && d.menu == Menu::None && !d.summary && d.open_scenarios {
+                        d.open_scenarios = false;
+                        want_scenarios = true;
+                    }
+                    campaign_frame(world, atlas, d, &fonts, &paper, frame_mouse, open_overlay);
+                    if d.open_scenarios {
+                        d.open_scenarios = false;
+                        want_scenarios = true;
+                    } else if d.enter_diplomacy {
                         d.enter_diplomacy = false;
                         d.speed = 0;
                         mode = Mode::ThreeValleys;
@@ -569,6 +799,90 @@ pub async fn run() {
                         });
                     }
                 }
+            }
+        }
+        if want_scenarios && !open_overlay {
+            campaigns[active].speed = 0;
+            tv_desk.speed = 0;
+            tv_intel_desk.speed = 0;
+            skerry_desk.speed = 0;
+            narvik_desk.speed = 0;
+            meuse_desk.speed = 0;
+            if let Some((_, _, desk, _)) = &mut custom_bundle {
+                desk.speed = 0;
+            }
+            content_ui.open = true;
+        }
+        if content_ui.open {
+            let current = match mode {
+                Mode::Kestrel if active == 0 => content_panel::LaunchTarget::KestrelLocal,
+                Mode::Kestrel => content_panel::LaunchTarget::KestrelRegional,
+                Mode::ThreeValleys => content_panel::LaunchTarget::ThreeValleys,
+                Mode::SkerryStrait => content_panel::LaunchTarget::SkerryStrait,
+                Mode::ThreeValleysIntel => content_panel::LaunchTarget::ThreeValleysIntel,
+                Mode::Narvik1940 => content_panel::LaunchTarget::Narvik1940,
+                Mode::Meuse1940 => content_panel::LaunchTarget::Meuse1940,
+                Mode::CustomMod => content_panel::LaunchTarget::ExampleOrCustomMod,
+            };
+            let mod_lbl = custom_bundle.as_ref().map(|b| b.3.as_str());
+            let act = content_panel::draw(&mut content_ui, current, mod_lbl, &fonts, mouse);
+            if let Some(lang) = act.set_lang {
+                fonts.set_locale(build_locale(lang, &mod_locales));
+            }
+            if let Some(target) = act.launch {
+                match target {
+                    content_panel::LaunchTarget::KestrelLocal => {
+                        active = 0;
+                        mode = Mode::Kestrel;
+                    }
+                    content_panel::LaunchTarget::KestrelRegional => {
+                        active = 1;
+                        mode = Mode::Kestrel;
+                    }
+                    content_panel::LaunchTarget::ThreeValleys => mode = Mode::ThreeValleys,
+                    content_panel::LaunchTarget::SkerryStrait => mode = Mode::SkerryStrait,
+                    content_panel::LaunchTarget::ThreeValleysIntel => {
+                        mode = Mode::ThreeValleysIntel
+                    }
+                    content_panel::LaunchTarget::Narvik1940 => {
+                        mode = Mode::Narvik1940;
+                        narvik_desk.notify(
+                            "Narvik 1940 (v7). Allied Norway & Britain vs Germany · [N] Naval · [I] Intel.",
+                        );
+                    }
+                    content_panel::LaunchTarget::Meuse1940 => {
+                        mode = Mode::Meuse1940;
+                        meuse_desk.notify(
+                            "Meuse & Scheldt 1940 (v7). Western Allies vs Germany · [D] Diplomacy · [I] Intel.",
+                        );
+                    }
+                    content_panel::LaunchTarget::ExampleOrCustomMod => {
+                        if custom_bundle.is_none() {
+                            match load_mod_bundle(Path::new("mods/example_baltic_1939")) {
+                                Ok((t, at, desk, locs, lbl)) => {
+                                    mod_locales = locs;
+                                    let cur_code = fonts.loc.code().to_owned();
+                                    fonts.set_locale(build_locale(&cur_code, &mod_locales));
+                                    custom_bundle = Some((t, at, desk, lbl));
+                                }
+                                Err(rep) => {
+                                    content_ui.record_report(
+                                        &fonts,
+                                        &rep,
+                                        "mods/example_baltic_1939/",
+                                    );
+                                    content_ui.open = true;
+                                }
+                            }
+                        }
+                        if custom_bundle.is_some() {
+                            mode = Mode::CustomMod;
+                        }
+                    }
+                }
+            }
+            if act.close {
+                content_ui.open = false;
             }
         }
         // Mask the overscan if the window isn't 16:9.
@@ -614,6 +928,7 @@ mod tests {
         for p in [
             vec2(56., 95.),
             vec2(891., 100.),
+            vec2(833., 613.),
             vec2(950., 350.),
             vec2(1045., 605.),
             vec2(560., 666.),

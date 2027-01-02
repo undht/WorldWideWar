@@ -68,7 +68,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         Weather::Storm => RED,
     };
 
-    text(&f.serif, "Air & naval command", 118., 89., 34, LIGHT);
+    text(&f.serif, f.tr("maritime.title"), 118., 89., 34, LIGHT);
     text(
         &f.bold,
         &format!(
@@ -93,7 +93,7 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
         &f.bold,
         m,
         Rect::new(1046., 59., 120., 38.),
-        "Close   Esc",
+        f.tr("bar.close_esc"),
         false,
     ) || is_key_pressed(KeyCode::Escape)
     {

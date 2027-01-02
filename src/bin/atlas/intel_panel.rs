@@ -59,35 +59,34 @@ pub(super) fn draw(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     let pc = view.own_country.political;
     let live = d.game.hour < END;
 
-    text(&f.serif, "Intelligence & coalition", 118., 89., 33, LIGHT);
+    text(&f.serif, f.tr("intel.title"), 118., 89., 33, LIGHT);
+    let hr = format!("{:02}", d.game.hour);
+    let vis = view.visible_provinces.len().to_string();
+    let total = t.provinces().len().to_string();
+    let pcs = pc.to_string();
     text(
         &f.bold,
-        &format!(
-            "{}   /   H{:02}   /   Visible: {}/{} provinces   /   PC: {}",
-            cname(t, player),
-            d.game.hour,
-            view.visible_provinces.len(),
-            t.provinces().len(),
-            pc
+        &f.fmt(
+            "intel.header_meta",
+            &[
+                ("country", cname(t, player)),
+                ("hour", &hr),
+                ("vis", &vis),
+                ("total", &total),
+                ("pc", &pcs),
+            ],
         ),
         504.,
         74.,
         15,
         t.country(player).map_or(LIGHT, |c| c.accent),
     );
-    text(
-        &f.body,
-        "Strict fog of war: unseen enemy moves, stocks and orders never leak.",
-        504.,
-        97.,
-        13,
-        DIM,
-    );
+    text(&f.body, f.tr("intel.subtitle"), 504., 97., 13, DIM);
     if button(
         &f.bold,
         m,
         Rect::new(1046., 59., 120., 38.),
-        "Close   Esc",
+        f.tr("bar.close_esc"),
         false,
     ) || is_key_pressed(KeyCode::Escape)
     {

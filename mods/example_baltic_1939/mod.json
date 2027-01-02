@@ -1,0 +1,14 @@
+{
+  "id": "example_baltic_1939",
+  "name": "Baltic Corridor 1939",
+  "version": "1.0.0",
+  "author": "WorldWideWar Project",
+  "license": "GPL-3.0-or-later",
+  "description": "Example external mod pack demonstrating a validated historical scenario, locale overrides and license manifest.",
+  "scenario": "scenario.json",
+  "locales": {
+    "en": "locales/en.json",
+    "es": "locales/es.json"
+  },
+  "licenses_file": "licenses.json"
+}

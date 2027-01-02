@@ -1,0 +1,8 @@
+{
+  "code": "es",
+  "name": "Español (Mod Báltico 1939)",
+  "strings": {
+    "mod.example_baltic_1939.title": "Corredor del Báltico 1939",
+    "mod.example_baltic_1939.summary": "Mod externo validado: Polonia defiende el Vístula mientras Lituania permanece neutral."
+  }
+}

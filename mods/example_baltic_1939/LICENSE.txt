@@ -1,0 +1,5 @@
+GNU GENERAL PUBLIC LICENSE Version 3 or later (GPL-3.0-or-later)
+
+All files in mods/example_baltic_1939 are original works authored by the
+WorldWideWar Project and distributed under the repository's root LICENSE
+(GNU General Public License v3.0 or later).

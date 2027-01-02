@@ -22,9 +22,10 @@ pub use maritime::{
     CONVOY_BUILD_COUNT, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, ESCORT_COST_STOCK, LaneSnapshot,
     MaritimeCountry, MaritimeState, RAIDER_COST_STOCK, VERSION_MARITIME,
 };
+pub(crate) use scenario::RawTheater;
 pub use scenario::{
-    AgreementId, AllianceId, CountryId, CountrySpec, OfferId, ProposalId, SeaLaneId, SeaLaneSpec,
-    Theater, TheaterProvince, UnitId, UnitSpec, WarId,
+    AgreementId, AllianceId, CountryId, CountrySpec, InitialAllianceSpec, OfferId, ProposalId,
+    ScenarioMetadata, SeaLaneId, SeaLaneSpec, Theater, TheaterProvince, UnitId, UnitSpec, WarId,
 };
 
 use crate::{
@@ -286,7 +287,48 @@ impl DiplomaticCampaign {
             maritime: has_maritime.then(|| MaritimeState::from_theater(theater)),
             intel: enable_intel.then(|| IntelState::from_theater(theater)),
         };
+        for al in theater.initial_alliances() {
+            let alliance_id = AllianceId(game.alloc_id());
+            let members: BTreeSet<CountryId> = al.members.iter().copied().collect();
+            game.alliances.insert(
+                alliance_id,
+                Alliance {
+                    id: alliance_id,
+                    name: al.name.clone(),
+                    members,
+                },
+            );
+        }
         for &[a, b] in theater.initial_wars() {
+            let existing = game.wars.values().find_map(|w| {
+                let a_att = w.attackers.contains(&a);
+                let a_def = w.defenders.contains(&a);
+                let b_att = w.attackers.contains(&b);
+                let b_def = w.defenders.contains(&b);
+                let att_allied_a = w.attackers.iter().any(|&m| game.are_allied(m, a));
+                let def_allied_a = w.defenders.iter().any(|&m| game.are_allied(m, a));
+                let att_allied_b = w.attackers.iter().any(|&m| game.are_allied(m, b));
+                let def_allied_b = w.defenders.iter().any(|&m| game.are_allied(m, b));
+                if (a_att && def_allied_b) || (b_def && att_allied_a) {
+                    Some((w.id, true))
+                } else if (a_def && att_allied_b) || (b_att && def_allied_a) {
+                    Some((w.id, false))
+                } else {
+                    None
+                }
+            });
+            if let Some((war_id, a_on_attackers)) = existing {
+                if let Some(war) = game.wars.get_mut(&war_id) {
+                    if a_on_attackers {
+                        war.attackers.insert(a);
+                        war.defenders.insert(b);
+                    } else {
+                        war.defenders.insert(a);
+                        war.attackers.insert(b);
+                    }
+                }
+                continue;
+            }
             let war_id = WarId(game.alloc_id());
             let name_a = theater.country(a).map_or("?", |c| c.name.as_str());
             let name_b = theater.country(b).map_or("?", |c| c.name.as_str());

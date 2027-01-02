@@ -1,0 +1,105 @@
+{
+  "name": "Baltic Corridor 1939",
+  "metadata": {
+    "id": "example_baltic_1939",
+    "historical_date": "1939-09-01",
+    "summary": "Poland defends the Vistula corridor while Lithuania remains neutral along the Baltic coast.",
+    "author": "WorldWideWar Project",
+    "license": "GPL-3.0-or-later",
+    "sources": [
+      "Original map abstraction derived from public historical facts of September 1939 in the Baltic region."
+    ],
+    "default_intel": true
+  },
+  "countries": [
+    {
+      "id": 1,
+      "code": "PL",
+      "name": "Poland",
+      "fill": 9940176,
+      "marker": 2508650,
+      "accent": 10145779,
+      "depot": 100,
+      "factories": 3,
+      "starting_stock": 640,
+      "starting_political": 12,
+      "starting_convoys": 4,
+      "starting_escorts": 1,
+      "starting_raiders": 1,
+      "starting_air_wings": 2
+    },
+    {
+      "id": 2,
+      "code": "LT",
+      "name": "Lithuania",
+      "fill": 10074021,
+      "marker": 1531481,
+      "accent": 9755338,
+      "depot": 200,
+      "factories": 2,
+      "starting_stock": 600,
+      "starting_political": 12,
+      "starting_convoys": 4,
+      "starting_escorts": 1,
+      "starting_raiders": 0,
+      "starting_air_wings": 1
+    },
+    {
+      "id": 3,
+      "code": "DE",
+      "name": "Germany",
+      "fill": 14066314,
+      "marker": 9518898,
+      "accent": 16755857,
+      "depot": 300,
+      "factories": 5,
+      "starting_stock": 680,
+      "starting_political": 12,
+      "starting_convoys": 8,
+      "starting_escorts": 3,
+      "starting_raiders": 2,
+      "starting_air_wings": 3
+    }
+  ],
+  "provinces": [
+    {"id": 100, "name": "Warsaw",     "center": [8, 7],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 110, "name": "Toruń",      "center": [5, 5],  "terrain": "plains", "owner": 1, "controller": 1},
+    {"id": 120, "name": "Gdynia",     "center": [4, 2],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 130, "name": "Łódź",       "center": [5, 8],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 200, "name": "Kaunas",     "center": [11, 2], "terrain": "urban",  "owner": 2, "controller": 2},
+    {"id": 210, "name": "Vilna",      "center": [12, 4], "terrain": "forest", "owner": 2, "controller": 2},
+    {"id": 220, "name": "Klaipėda",   "center": [8, 0],  "terrain": "urban",  "owner": 2, "controller": 2},
+    {"id": 300, "name": "Königsberg", "center": [7, 2],  "terrain": "urban",  "owner": 3, "controller": 3},
+    {"id": 310, "name": "Stettin",    "center": [0, 3],  "terrain": "urban",  "owner": 3, "controller": 3},
+    {"id": 320, "name": "Allenstein", "center": [8, 4],  "terrain": "forest", "owner": 3, "controller": 3},
+    {"id": 330, "name": "Elbing",     "center": [6, 3],  "terrain": "plains", "owner": 3, "controller": 3},
+    {"id": 340, "name": "Breslau",    "center": [1, 7],  "terrain": "urban",  "owner": 3, "controller": 3}
+  ],
+  "links": [
+    [100, 110], [100, 130], [100, 320], [110, 120], [110, 130], [110, 330], [120, 330], [130, 340],
+    [200, 210], [200, 220], [200, 300], [220, 300],
+    [300, 320], [300, 330], [320, 330], [310, 340], [310, 120], [310, 110]
+  ],
+  "rails": [
+    [100, 110],
+    [110, 120],
+    [300, 320],
+    [310, 340]
+  ],
+  "ports": [120, 220, 300, 310],
+  "sea_lanes": [
+    {"id": 1, "name": "Baltic Run",    "endpoints": [310, 300], "hours": 3, "capacity": 8},
+    {"id": 2, "name": "Bay of Danzig", "endpoints": [120, 220], "hours": 2, "capacity": 6}
+  ],
+  "initial_wars": [
+    [3, 1]
+  ],
+  "units": [
+    {"id": 10, "owner": 1, "code": "P1", "name": "Army Pomorze",  "at": 110},
+    {"id": 11, "owner": 1, "code": "P2", "name": "Army Warsaw",   "at": 100},
+    {"id": 20, "owner": 2, "code": "L1", "name": "1st Div.",      "at": 200},
+    {"id": 21, "owner": 2, "code": "L2", "name": "2nd Div.",      "at": 220},
+    {"id": 30, "owner": 3, "code": "G1", "name": "Army Group N.", "at": 320},
+    {"id": 31, "owner": 3, "code": "G2", "name": "Pomeranian C.", "at": 310}
+  ]
+}

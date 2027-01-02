@@ -288,7 +288,27 @@ function Test-Map {
         throw 'Intel v7 reload changed the campaign'
     }
     Write-Host 'Intel & Fog (v7) passed. Recon sweep, coalition focus and v7 reload verified.'
-    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72, Three Valleys, Skerry Strait and Intel v7.'
+
+    Invoke-Click 839 34   # Open Scenarios / Mods [M] from top bar
+    Save-View 'scenarios-modal'
+    Invoke-Click 639 500  # Play Narvik 1940 (v7)
+    $save = Join-Path $outDir 'www-narvik-1940-v7.json'
+    $nv = Read-Campaign
+    if ($nv.version -ne 7 -or $nv.scenario -cne 'Narvik 1940' -or
+        @($nv.alliances.PSObject.Properties).Count -ne 1 -or
+        @($nv.wars.PSObject.Properties).Count -ne 1) {
+        throw 'Wrong Narvik 1940 v7 start'
+    }
+    $nvSnapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35 # Restart
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $nvSnapshot) {
+        throw 'Narvik 1940 v7 reload changed the campaign'
+    }
+    Save-View 'narvik-1940'
+    Write-Host 'Narvik 1940 (v7) passed. Scenarios modal, Allied coalition and reload verified.'
+    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72, Three Valleys, Skerry Strait, Intel v7 and Narvik 1940.'
 }
 
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)

@@ -16,7 +16,7 @@ pub(super) fn draw(d: &mut Desk, f: &Type, m: Vec2) {
     fill(frame, PANEL);
     outline(frame, 2., BRASS);
     fill(Rect::new(152., 51., 976., 86.), INK);
-    text(&f.serif, "General staff", 186., 104., 38, LIGHT);
+    text(&f.serif, f.tr("staff.title"), 186., 104., 38, LIGHT);
     text(
         &f.bold,
         &format!("{side:?}    /    HOUR  {hour:02}"),
@@ -29,7 +29,7 @@ pub(super) fn draw(d: &mut Desk, f: &Type, m: Vec2) {
         &f.bold,
         m,
         Rect::new(978., 74., 124., 42.),
-        "Close   Esc",
+        f.tr("bar.close_esc"),
         false,
     ) || is_key_pressed(KeyCode::Escape)
     {

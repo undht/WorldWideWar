@@ -42,6 +42,8 @@ pub(super) struct TheaterDesk {
     pub exit_to_kestrel: bool,
     pub switch_theater: bool,
     pub switch_intel: bool,
+    pub open_scenarios: bool,
+    pub is_standalone: bool,
     pub game: DiplomaticCampaign,
     pub cam: Camera,
     pub unit: UnitId,
@@ -107,6 +109,8 @@ impl TheaterDesk {
             exit_to_kestrel: false,
             switch_theater: false,
             switch_intel: false,
+            open_scenarios: false,
+            is_standalone: false,
             game,
             cam: Camera::new(VIEW),
             unit,
@@ -285,7 +289,9 @@ impl TheaterDesk {
 }
 
 const INTEL_BTN: Rect = Rect::new(738., 596., 190., 34.);
+const THEATER_SCENARIOS_BTN: Rect = Rect::new(790., 16., 98., 36.);
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn frame(
     t: &Theater,
     a: &Atlas,
@@ -293,10 +299,12 @@ pub(super) fn frame(
     fonts: &Type,
     paper: &Texture2D,
     mouse: Vec2,
+    overlay_open: bool,
 ) {
     let menu = d.menu;
-    let modal = d.summary || menu != TheaterMenu::None;
-    let on_intel_btn = !t.has_maritime() && INTEL_BTN.contains(mouse);
+    let modal = overlay_open || d.summary || menu != TheaterMenu::None;
+    let show_intel_btn = !t.has_maritime() || d.game.intel.is_some();
+    let on_intel_btn = show_intel_btn && INTEL_BTN.contains(mouse);
     let hovered = if modal || on_intel_btn {
         None
     } else {
@@ -307,6 +315,9 @@ pub(super) fn frame(
     draw_map(t, a, d, fonts, paper, hovered, &supply, preview.as_ref());
     let input = if modal { vec2(-1., -1.) } else { mouse };
     draw_chrome(t, d, fonts, input, hovered, &supply, preview.as_ref());
+    if overlay_open {
+        return;
+    }
     match menu {
         TheaterMenu::Diplomacy => diplomacy_panel::draw(t, d, fonts, mouse),
         TheaterMenu::Maritime => maritime_panel::draw(t, d, fonts, mouse),
@@ -882,7 +893,14 @@ fn draw_chrome(
 ) {
     // Toolbar over map.
     fill(LAYERS, INK);
-    for (i, name) in ["Front", "Supply", "Terrain"].iter().enumerate() {
+    for (i, name) in [
+        f.tr("tools.front"),
+        f.tr("tools.supply"),
+        f.tr("tools.terrain"),
+    ]
+    .iter()
+    .enumerate()
+    {
         let active = match i {
             0 => !d.supply && !d.terrain,
             1 => d.supply,
@@ -903,7 +921,7 @@ fn draw_chrome(
         &f.bold,
         m,
         Rect::new(308., 88., 157., 30.),
-        "Kestrel campaign",
+        f.tr("tools.kestrel_campaign"),
         false,
     ) {
         d.speed = 0;
@@ -917,7 +935,11 @@ fn draw_chrome(
         &f.bold,
         m,
         Rect::new(480., 88., 116., 30.),
-        if short { "Industry  !" } else { "Industry" },
+        if short {
+            f.tr("tools.industry_alert")
+        } else {
+            f.tr("tools.industry")
+        },
         short,
     ) {
         d.speed = 0;
@@ -927,7 +949,7 @@ fn draw_chrome(
         &f.bold,
         m,
         Rect::new(601., 88., 124., 30.),
-        "Staff office",
+        f.tr("tools.staff_office"),
         false,
     ) {
         d.speed = 0;
@@ -948,7 +970,13 @@ fn draw_chrome(
     if button(&f.bold, m, Rect::new(840., 88., 32., 30.), "+", false) {
         d.cam.zoom_at(VIEW.center(), 1.25);
     }
-    if button(&f.bold, m, Rect::new(876., 88., 48., 30.), "Fit", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(876., 88., 48., 30.),
+        f.tr("tools.fit"),
+        false,
+    ) {
         d.cam.reset();
     }
 
@@ -974,15 +1002,20 @@ fn draw_chrome(
         line(vec2(29., y + 7.), vec2(40.5, y), 4., INK);
         line(vec2(40.5, y), vec2(52., y + 7.), 4., INK);
     }
-    text(&f.serif, t.name(), 75., 34., 28, LIGHT);
+    let title_size = if t.name().chars().count() > 16 {
+        22
+    } else {
+        26
+    };
+    text(&f.serif, t.name(), 75., 34., title_size, LIGHT);
     text(
         &f.bold,
         if d.game.intel.is_some() {
-            "3-NATION   /   INTEL & FOG (V7)"
+            f.tr("theater.sub_intel")
         } else if t.has_maritime() {
-            "3-NATION   /   MARITIME & AIR"
+            f.tr("theater.sub_maritime")
         } else {
-            "3-NATION   /   DIPLOMACY CAMPAIGN"
+            f.tr("theater.sub_diplo")
         },
         76.,
         52.,
@@ -990,9 +1023,10 @@ fn draw_chrome(
         BRASS,
     );
     line(vec2(301., 14.), vec2(301., 53.), 1., 0x476065);
+    let hr = format!("{:02}", d.game.hour);
     text(
         &f.bold,
-        &format!("HOUR  {:02}   /   72", d.game.hour),
+        &f.fmt("bar.hour", &[("hour", &hr), ("end", "72")]),
         327.,
         32.,
         18,
@@ -1003,7 +1037,10 @@ fn draw_chrome(
         Rect::new(327., 44., 160. * d.game.hour as f32 / 72., 5.),
         BRASS,
     );
-    for (i, s) in ["II   Pause", ">   Play", ">>   6x"].iter().enumerate() {
+    for (i, s) in [f.tr("bar.pause"), f.tr("bar.play"), f.tr("bar.fast")]
+        .iter()
+        .enumerate()
+    {
         if button(
             &f.bold,
             m,
@@ -1014,7 +1051,19 @@ fn draw_chrome(
             d.speed = i;
         }
     }
-    let rep_label = format!("Reports   {}", d.game.battles.len());
+    if button(
+        &f.bold,
+        m,
+        THEATER_SCENARIOS_BTN,
+        f.tr("bar.scenarios_short"),
+        false,
+    ) || (d.menu == TheaterMenu::None && !d.summary && is_key_pressed(KeyCode::M))
+    {
+        d.speed = 0;
+        d.open_scenarios = true;
+    }
+    let cnt = d.game.battles.len().to_string();
+    let rep_label = f.fmt("bar.reports", &[("count", &cnt)]);
     if button(
         &f.bold,
         m,
@@ -1029,7 +1078,13 @@ fn draw_chrome(
         }
     }
     let ver = d.game.version;
-    if button(&f.bold, m, Rect::new(1045., 16., 64., 36.), "Save", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(1045., 16., 64., 36.),
+        f.tr("bar.save"),
+        false,
+    ) {
         let msg = if std::fs::write(&d.save, d.game.encode()).is_ok() {
             format!("{} v{ver} campaign saved.", t.name())
         } else {
@@ -1037,7 +1092,13 @@ fn draw_chrome(
         };
         d.notify(msg);
     }
-    if button(&f.bold, m, Rect::new(1115., 16., 64., 36.), "Load", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(1115., 16., 64., 36.),
+        f.tr("bar.load"),
+        false,
+    ) {
         match std::fs::read_to_string(&d.save)
             .ok()
             .and_then(|s| DiplomaticCampaign::load(t, &s))
@@ -1055,7 +1116,7 @@ fn draw_chrome(
         &f.bold,
         m,
         Rect::new(1185., 16., 79., 36.),
-        "Restart",
+        f.tr("bar.restart"),
         false,
     ) {
         d.restart(t, d.game.player);
@@ -1074,10 +1135,10 @@ fn draw_chrome(
         if let Some(iv) = &iv
             && !iv.visible_provinces.contains(&id)
         {
-            let seen = iv
-                .observed_controllers
-                .get(&id)
-                .map_or("Never seen".to_owned(), |&(_, h)| format!("Last seen H{h}"));
+            let seen = iv.observed_controllers.get(&id).map_or_else(
+                || f.tr("panel.never_seen").to_owned(),
+                |&(_, h)| format!("Last seen H{h}"),
+            );
             format!(
                 "{}   /   {:?}{port}   /   Owner {owner}   ·   FOG ({seen})",
                 p.name, p.terrain
@@ -1088,7 +1149,7 @@ fn draw_chrome(
                 .map_or_else(|| g.controller(id), |v| v.believed_controller(id));
             let ctrl = eff_c
                 .and_then(|c| t.country(c))
-                .map_or("Contested", |c| c.name.as_str());
+                .map_or(f.tr("panel.contested"), |c| c.name.as_str());
             if eff_c != Some(g.owner(id)) {
                 format!(
                     "{}   /   {:?}{port}   /   Owner {owner}   ·   OCCUPIED BY {ctrl}",
@@ -1102,32 +1163,32 @@ fn draw_chrome(
             }
         }
     } else if d.terrain {
-        "Plains (Steel+Cloth)   /   Hills (Steel)   /   Forest (Cloth)   /   Urban".into()
+        f.tr("theater.legend_terrain").to_owned()
     } else if d.supply {
         if t.has_maritime() {
-            "Supply crosses allied land & open sea lanes   /   Escort [N] to counter raiders".into()
+            f.tr("theater.legend_supply_sea").to_owned()
         } else {
-            "Supply traces own + allied territory   /   Own depot must be held".into()
+            f.tr("theater.legend_supply_land").to_owned()
         }
     } else if iv.is_some() {
-        "Shaded [?] = Fog of war   /   Cyan ring = Recon   /   Brass diamond = Coalition focus"
-            .into()
+        f.tr("theater.legend_intel").to_owned()
     } else if t.has_maritime() {
-        "Dashed blue = Sea lane   /   Blue ring = Port   /   Red = Cut lane or War".into()
+        f.tr("theater.legend_maritime").to_owned()
     } else {
-        "Red border = War   /   Teal = Allies   /   Inset box = Occupied territory".into()
+        f.tr("theater.legend_diplo").to_owned()
     };
     let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
     fill(Rect::new(16., 596., width.min(710.), 34.), INK);
     text(&f.bold, &legend, 29., 618., 14, LIGHT);
 
-    // Intel & Fog [I] button on the clear right side of the legend strip (land theaters).
-    if !t.has_maritime() {
+    // Intel & Fog [I] button on the clear right side of the legend strip
+    // (land theaters plus maritime+intel campaigns such as Narvik 1940).
+    if !t.has_maritime() || g.intel.is_some() {
         let is_v7 = g.intel.is_some();
         let lbl = if is_v7 {
-            "Intel & Coalition  [I]"
+            f.tr("footer.intel_coalition")
         } else {
-            "Enable Intel & Fog  [I]"
+            f.tr("footer.enable_intel")
         };
         if button(&f.bold, m, INTEL_BTN, lbl, is_v7)
             || (d.menu == TheaterMenu::None && !d.summary && is_key_pressed(KeyCode::I))
@@ -1145,11 +1206,11 @@ fn draw_chrome(
     fill(Rect::new(0., 648., 1280., 72.), INK);
     line(vec2(0., 648.), vec2(1280., 648.), 2., 0xb18f5f);
     let badge = if g.hour == END {
-        "ENDED"
+        f.tr("footer.ended")
     } else if d.speed == 0 {
-        "PAUSED"
+        f.tr("footer.paused")
     } else {
-        "RUNNING"
+        f.tr("footer.running")
     };
     fill(Rect::new(20., 664., 95., 39.), BRASS);
     center(&f.bold, badge, 67., 689., 15, INK);
@@ -1157,9 +1218,9 @@ fn draw_chrome(
     let msg = if get_time() < d.notice {
         d.note.clone()
     } else if g.hour == END {
-        "Campaign ended at H72. Open View summary or Diplomacy to review treaties.".into()
+        f.tr("theater.msg_ended").to_owned()
     } else if g.intel.is_some() {
-        "Fog active: press I for Recon sweeps & Coalition Focus · Allies share legal sight.".into()
+        f.tr("theater.msg_intel").to_owned()
     } else if t.has_maritime() {
         let w = network::weather(g.hour, g.seed);
         format!("Weather: {w:?} · Open Air & Naval [N] for escorts, raiders & CAS · Diplomacy [D].")
@@ -1169,7 +1230,7 @@ fn draw_chrome(
             g.wars.len()
         )
     } else {
-        "Open Diplomacy [D] to ally, trade, enact policies or declare war.".into()
+        f.tr("theater.msg_diplo").to_owned()
     };
     let msize = if measure_text(&msg, Some(&f.bold), 16, 1.).width > 600. {
         13
@@ -1180,15 +1241,15 @@ fn draw_chrome(
     text(
         &f.body,
         if g.intel.is_some() {
-            "Drag to pan   /   Wheel zoom   /   Space play   /   D diplomacy   /   I intel & recon"
+            f.tr("theater.controls_intel")
         } else if t.has_maritime() {
-            "Drag to pan   /   Wheel zoom   /   Space play   /   D diplomacy   /   N air & naval"
+            f.tr("theater.controls_maritime")
         } else {
-            "Drag to pan   /   Wheel to zoom   /   Space play-pause   /   D diplomacy"
+            f.tr("theater.controls_diplo")
         },
         134.,
         701.,
-        14,
+        13,
         DIM,
     );
 
@@ -1217,9 +1278,9 @@ fn draw_chrome(
         },
     );
     let dlabel = if pending > 0 {
-        "Diplomacy !  [D]"
+        f.tr("footer.diplomacy_alert")
     } else {
-        "Diplomacy   [D]"
+        f.tr("footer.diplomacy")
     };
     center(&f.bold, dlabel, 838., 678., 15, LIGHT);
     center(
@@ -1258,7 +1319,7 @@ fn draw_chrome(
                 0x68b8e3
             },
         );
-        center(&f.bold, "Air & Naval  [N]", 1021., 678., 15, LIGHT);
+        center(&f.bold, f.tr("footer.air_naval"), 1021., 678., 15, LIGHT);
         let sub = if let Some(mc) = mc {
             format!(
                 "Cnv {} · Esc {}/{} · {:?}",
@@ -1292,7 +1353,7 @@ fn draw_chrome(
             &f.bold,
             m,
             Rect::new(944., 664., 156., 40.),
-            "Peace terms",
+            f.tr("footer.peace_terms"),
             true,
         )
     {
@@ -1301,23 +1362,34 @@ fn draw_chrome(
         d.menu = TheaterMenu::Diplomacy;
     }
 
-    // Far-right slot: View summary at H72, or switch scenario/mode!
+    // Far-right slot: View summary at H72, Scenarios [M] for historical/mods, or standard switcher.
     if g.hour == END {
         if button(
             &f.bold,
             m,
             Rect::new(1112., 664., 148., 40.),
-            "View summary",
+            f.tr("bar.view_summary"),
             true,
         ) {
             d.summary = true;
+        }
+    } else if d.is_standalone {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(1112., 664., 148., 40.),
+            f.tr("footer.scenarios_btn"),
+            false,
+        ) {
+            d.speed = 0;
+            d.open_scenarios = true;
         }
     } else if g.intel.is_some() {
         if button(
             &f.bold,
             m,
             Rect::new(1112., 664., 148., 40.),
-            "Standard (v5)",
+            f.tr("footer.standard_v5"),
             false,
         ) {
             d.speed = 0;
@@ -1328,9 +1400,9 @@ fn draw_chrome(
         m,
         Rect::new(1112., 664., 148., 40.),
         if t.has_maritime() {
-            "Three Valleys"
+            f.tr("footer.three_valleys")
         } else {
-            "Skerry Strait"
+            f.tr("footer.skerry_strait")
         },
         false,
     ) {
@@ -1347,7 +1419,7 @@ fn draw_command_panel(
     supply: &BTreeMap<UnitId, Delivery>,
     preview: Option<&(Vec<ProvinceId>, u32)>,
 ) {
-    text(&f.bold, "COMMAND", 964., 90., 13, BRASS);
+    text(&f.bold, f.tr("panel.command"), 964., 90., 13, BRASS);
     // Data-driven N-country switcher.
     let countries = t.countries();
     let count = countries.len().max(1);
@@ -1366,10 +1438,12 @@ fn draw_command_panel(
 
     let player = d.game.player;
     let pstate = d.game.country_state(player).unwrap();
-    text(&f.bold, "FORMATIONS", 964., 146., 13, BRASS);
+    let stock_s = pstate.stock.to_string();
+    let pc_s = pstate.political.to_string();
+    text(&f.bold, f.tr("panel.formations"), 964., 146., 13, BRASS);
     text(
         &f.body,
-        &format!("{} stock · {} PC", pstate.stock, pstate.political),
+        &f.fmt("panel.stock_pc", &[("stock", &stock_s), ("pc", &pc_s)]),
         1126.,
         146.,
         13,
@@ -1660,9 +1734,9 @@ fn draw_command_panel(
         m,
         Rect::new(964., 579., 191., 46.),
         if ordered {
-            "Assigned"
+            f.tr("panel.assigned")
         } else {
-            "Issue order   >"
+            f.tr("panel.issue_order")
         },
         can_move,
     ) {
@@ -1693,7 +1767,7 @@ fn draw_command_panel(
         &f.bold,
         m,
         Rect::new(1163., 579., 97., 46.),
-        "Cancel",
+        f.tr("panel.cancel"),
         false,
     ) {
         if can_stop {

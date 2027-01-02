@@ -1,6 +1,6 @@
 # Windows and Linux save exchange
 
-Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses seven seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
+Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses eight seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
 
 | Scenario | Save | Check |
 |---|---|---|
@@ -11,10 +11,11 @@ Run `cargo test --locked --test exchange -- --nocapture` for the local check. It
 | Three Valleys diplomacy (v5) | `diplomacy-v5.json` | At H26 Alder has enacted War Economy, allied with Barrow, fought Corva and occupies Corva-owned Redvale. Replay settles the transfer at H30, unites all three countries in one alliance at H45, and rejects edited legal ownership. |
 | Skerry Strait maritime & air (v6) | `maritime-v6.json` | At H26 Alder holds an amphibious beachhead on Corva-owned Red Shore under naval raiding and air interdiction, with built convoys, naval escorts, air superiority and CAS active. Replay verifies H0–H72 parity through battle and peace settlement and rejects edited escort cost. |
 | Three Valleys Intel & Coalition (v7) | `intel-v7.json` | At H26 Alder and Barrow share sight over Southwall with an active recon sweep and coalition focus. Replay verifies H0–H72 parity through settlement and rejects a tampered coalition focus. |
+| Narvik 1940 historical (v7) | `narvik-1940-v7.json` | At H26 Norway and Britain operate a merged Allied coalition war against Germany with fjord escorts, Air Recon, CAS, a coalition focus on Bjerkvik and German occupation of Bjerkvik/Ankenes. Replay verifies H0–H72 parity and rejects edited legal ownership or coalition focus. |
 
-Native build jobs set `KESTREL_EXCHANGE=export` and upload all seven saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json`, `diplomacy-v5-trace.json`, `maritime-v6-trace.json` and `intel-v7-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
+Native build jobs set `KESTREL_EXCHANGE=export` and upload all eight saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json`, `diplomacy-v5-trace.json`, `maritime-v6-trace.json`, `intel-v7-trace.json` and `narvik-1940-v7-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
 
-Verification checks the producer and commands, simulates all seven campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
+Verification checks the producer and commands, simulates all eight campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
 
 The original v1 exchange passed both ways in [run 53155082444](https://github.com/undht/WorldWideWar/actions/runs/53155082444) at 6f798f5. A local pass alone only covers one operating system.
 

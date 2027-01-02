@@ -7,9 +7,14 @@ pub(super) fn draw(d: &mut Desk, f: &Type, m: Vec2) {
     let frame = Rect::new(154., 60., 972., 600.);
     fill(frame, PANEL);
     outline(frame, 2., BRASS);
-    text(&f.serif, "Industry & replacements", 188., 111., 36, LIGHT);
-    if button(&f.bold, m, Rect::new(986., 88., 108., 38.), "Close", false)
-        || is_key_pressed(KeyCode::Escape)
+    text(&f.serif, f.tr("industry.title"), 188., 111., 36, LIGHT);
+    if button(
+        &f.bold,
+        m,
+        Rect::new(986., 88., 108., 38.),
+        f.tr("bar.close_esc"),
+        false,
+    ) || is_key_pressed(KeyCode::Escape)
     {
         d.menu = Menu::None;
         return;

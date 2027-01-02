@@ -42,7 +42,7 @@ Break each row into individually testable tasks when it becomes active. Keep AI,
 | 18 | [Politics, trade, diplomacy, occupation and peace](docs/diplomacy.md) implemented on Linux. Windows CI verification pending. | Three countries form an alliance, fight and settle territory with consistent ownership. |
 | 19 | [Air missions, naval routes, convoys and amphibious operations](docs/maritime.md) implemented on Linux. Windows CI verification pending. | Interdiction changes deliveries. Escorts mitigate it at a measurable cost. |
 | 20 | [Intelligence, uncertainty and coalition planning](docs/intel.md) implemented on Linux. Windows CI verification pending. | Hidden enemy movements cannot affect AI decisions without an observation. |
-| 21 | Original historical scenarios, localization and mod validation | Document source licenses. Validate an example scenario and report bad content with file locations. |
+| 21 | [Original historical scenarios, localization and mod validation](docs/content.md) implemented on Linux. Windows CI verification pending. | Document source licenses. Validate an example scenario and report bad content with file locations. |
 | 22 | Network commands, synchronization, reconnect and dedicated servers | Windows and Linux complete a mixed session and recover from a disconnect with identical state. |
 | 23 | Accessibility, onboarding, long campaigns and release packages | Record native launch, save migration, stability, usability and performance results on named hardware. |
 

@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const SCENARIOS_BTN: Rect = Rect::new(738., 596., 190., 34.);
+
 fn heading(f: &Type, label: &str, y: f32) {
     text(&f.bold, label, 964., y, 13, BRASS);
 }
@@ -38,13 +40,13 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         line(vec2(29., y + 7.), vec2(40.5, y), 4., INK);
         line(vec2(40.5, y), vec2(52., y + 7.), 4., INK);
     }
-    text(&f.serif, "Kestrel Crossing", 75., 34., 28, LIGHT);
+    text(&f.serif, f.tr("bar.kestrel_title"), 75., 34., 28, LIGHT);
     text(
         &f.bold,
         if d.regional {
-            "REGIONAL CAMPAIGN"
+            f.tr("bar.regional_sub")
         } else {
-            "KESTREL   /   LOCAL CAMPAIGN"
+            f.tr("bar.local_sub")
         },
         76.,
         52.,
@@ -52,9 +54,10 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         BRASS,
     );
     line(vec2(301., 14.), vec2(301., 53.), 1., 0x476065);
+    let hr = format!("{:02}", d.game.hour);
     text(
         &f.bold,
-        &format!("HOUR  {:02}   /   72", d.game.hour),
+        &f.fmt("bar.hour", &[("hour", &hr), ("end", "72")]),
         327.,
         32.,
         18,
@@ -65,7 +68,10 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         Rect::new(327., 44., 160. * d.game.hour as f32 / 72., 5.),
         BRASS,
     );
-    for (i, s) in ["II   Pause", ">   Play", ">>   6x"].iter().enumerate() {
+    for (i, s) in [f.tr("bar.pause"), f.tr("bar.play"), f.tr("bar.fast")]
+        .iter()
+        .enumerate()
+    {
         if button(
             &f.bold,
             m,
@@ -76,19 +82,20 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
             d.speed = i;
         }
     }
-    button(&f.bold, m, tutorial::TAB, "Tutorial", false);
+    button(&f.bold, m, tutorial::TAB, f.tr("bar.tutorial"), false);
     if d.game.hour == END
         && button(
             &f.bold,
             m,
             Rect::new(1090., 666., 166., 38.),
-            "View summary",
+            f.tr("bar.view_summary"),
             true,
         )
     {
         d.summary = true;
     }
-    let reports = format!("Reports   {}", d.game.battles.len());
+    let cnt = d.game.battles.len().to_string();
+    let reports = f.fmt("bar.reports", &[("count", &cnt)]);
     if button(
         &f.bold,
         m,
@@ -102,15 +109,27 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
             d.history = 0
         }
     }
-    if button(&f.bold, m, Rect::new(1045., 16., 64., 36.), "Save", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(1045., 16., 64., 36.),
+        f.tr("bar.save"),
+        false,
+    ) {
         let s = if std::fs::write(save_slot(d), d.game.encode()).is_ok() {
-            "Map campaign saved."
+            f.tr("bar.save_ok")
         } else {
-            "Cannot write map save."
+            f.tr("bar.save_err")
         };
         d.notify(s)
     }
-    if button(&f.bold, m, Rect::new(1115., 16., 64., 36.), "Load", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(1115., 16., 64., 36.),
+        f.tr("bar.load"),
+        false,
+    ) {
         let path = [4, 3, 2]
             .into_iter()
             .map(|v| slot(d, v))
@@ -122,16 +141,16 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         {
             Some(g) => {
                 d.replace(w, g);
-                d.notify("Campaign restored and paused.")
+                d.notify(f.tr("bar.load_ok"))
             }
-            None => d.notify("No valid map save found. Current game unchanged."),
+            None => d.notify(f.tr("bar.load_err")),
         }
     }
     if button(
         &f.bold,
         m,
         Rect::new(1185., 16., 79., 36.),
-        "Restart",
+        f.tr("bar.restart"),
         false,
     ) {
         d.restart(w, d.game.player)
@@ -139,7 +158,14 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
 }
 fn tools(d: &mut Desk, f: &Type, m: Vec2) {
     fill(LAYERS, INK);
-    for (i, name) in ["Front", "Supply", "Terrain"].iter().enumerate() {
+    for (i, name) in [
+        f.tr("tools.front"),
+        f.tr("tools.supply"),
+        f.tr("tools.terrain"),
+    ]
+    .iter()
+    .enumerate()
+    {
         let active = match i {
             0 => !d.supply && !d.terrain,
             1 => d.supply,
@@ -161,9 +187,9 @@ fn tools(d: &mut Desk, f: &Type, m: Vec2) {
         m,
         Rect::new(308., 88., 157., 30.),
         if d.regional {
-            "Local campaign"
+            f.tr("tools.local_campaign")
         } else {
-            "Regional campaign"
+            f.tr("tools.regional_campaign")
         },
         false,
     ) {
@@ -179,7 +205,11 @@ fn tools(d: &mut Desk, f: &Type, m: Vec2) {
         &f.bold,
         m,
         Rect::new(480., 88., 116., 30.),
-        if short { "Industry  !" } else { "Industry" },
+        if short {
+            f.tr("tools.industry_alert")
+        } else {
+            f.tr("tools.industry")
+        },
         short,
     ) {
         d.speed = 0;
@@ -189,7 +219,7 @@ fn tools(d: &mut Desk, f: &Type, m: Vec2) {
         &f.bold,
         m,
         Rect::new(601., 88., 124., 30.),
-        "Staff office",
+        f.tr("tools.staff_office"),
         false,
     ) {
         d.speed = 0;
@@ -210,7 +240,13 @@ fn tools(d: &mut Desk, f: &Type, m: Vec2) {
     if button(&f.bold, m, Rect::new(840., 88., 32., 30.), "+", false) {
         d.cam.zoom_at(VIEW.center(), 1.25)
     }
-    if button(&f.bold, m, Rect::new(876., 88., 48., 30.), "Fit", false) {
+    if button(
+        &f.bold,
+        m,
+        Rect::new(876., 88., 48., 30.),
+        f.tr("tools.fit"),
+        false,
+    ) {
         d.cam.reset()
     }
 }
@@ -222,7 +258,7 @@ fn command(
     supply: &[Delivery],
     preview: Option<&(Vec<Id>, u32)>,
 ) {
-    heading(f, "COMMAND", 99.);
+    heading(f, f.tr("panel.command"), 99.);
     for side in SIDES {
         if button(
             &f.bold,
@@ -236,11 +272,11 @@ fn command(
         }
     }
     let side = d.game.player;
-    let stock = d.game.stock[side.index()];
-    heading(f, "FORMATIONS", 138.);
+    let stock = d.game.stock[side.index()].to_string();
+    heading(f, f.tr("panel.formations"), 138.);
     text(
         &f.body,
-        &format!("{stock} in reserve"),
+        &f.fmt("panel.in_reserve", &[("stock", &stock)]),
         1158.,
         138.,
         14,
@@ -479,11 +515,11 @@ fn command(
         m,
         Rect::new(964., 579., 191., 46.),
         if ordered {
-            "Assigned"
+            f.tr("panel.assigned")
         } else if grouped {
-            "Order group   >"
+            f.tr("panel.order_group")
         } else {
-            "Issue order   >"
+            f.tr("panel.issue_order")
         },
         can_move,
     );
@@ -491,7 +527,7 @@ fn command(
         &f.bold,
         m,
         Rect::new(1163., 579., 97., 46.),
-        "Cancel",
+        f.tr("panel.cancel"),
         false,
     );
     if issue {
@@ -705,20 +741,31 @@ pub(super) fn draw(
         "Railway north    /    Valley road south    /    Rail cut H22–30".into()
     };
     let width = measure_text(&legend, Some(&f.bold), 14, 1.).width + 26.;
-    fill(Rect::new(16., 596., width, 34.), INK);
+    fill(Rect::new(16., 596., width.min(710.), 34.), INK);
     text(&f.bold, &legend, 29., 618., 14, LIGHT);
+    if button(
+        &f.bold,
+        m,
+        SCENARIOS_BTN,
+        f.tr("footer.scenarios_btn"),
+        false,
+    ) || (d.menu == Menu::None && !d.summary && is_key_pressed(KeyCode::M))
+    {
+        d.speed = 0;
+        d.open_scenarios = true;
+    }
     fill(Rect::new(0., 648., 1280., 72.), INK);
     line(vec2(0., 648.), vec2(1280., 648.), 2., 0xb18f5f);
     let result = if g.hour == END {
         match g.winner() {
-            Some(c) if c == g.player => "VICTORY",
-            Some(_) => "DEFEAT",
-            None => "DRAW",
+            Some(c) if c == g.player => f.tr("footer.victory"),
+            Some(_) => f.tr("footer.defeat"),
+            None => f.tr("footer.draw"),
         }
     } else if d.speed == 0 {
-        "PAUSED"
+        f.tr("footer.paused")
     } else {
-        "RUNNING"
+        f.tr("footer.running")
     };
     fill(Rect::new(20., 664., 95., 39.), BRASS);
     center(&f.bold, result, 67., 689., 15, INK);
@@ -754,10 +801,10 @@ pub(super) fn draw(
     text(&f.bold, &msg, 134., 677., size, LIGHT);
     text(
         &f.body,
-        "Drag to pan     /     Wheel to zoom     /     Home to fit     /     Space to play or pause",
+        f.tr("footer.controls_kestrel"),
         134.,
         701.,
-        14,
+        13,
         DIM,
     );
     if g.operations.is_some() {
@@ -773,12 +820,17 @@ pub(super) fn draw(
                 0x63797e
             },
         );
-        center(&f.bold, "Front orders    [P]", 838., 678., 16, LIGHT);
+        center(&f.bold, f.tr("footer.front_orders"), 838., 678., 16, LIGHT);
         let forecast = if g.hour == END {
-            "Campaign ended".to_owned()
+            f.tr("footer.campaign_ended").to_owned()
         } else {
+            let wname = match weather {
+                network::Weather::Clear => f.tr("weather.clear"),
+                network::Weather::Rain => f.tr("weather.rain"),
+                network::Weather::Storm => f.tr("weather.storm"),
+            };
             format!(
-                "{weather:?}   /   H{:02}–{:02}",
+                "{wname}   /   H{:02}–{:02}",
                 g.hour / 6 * 6,
                 g.hour / 6 * 6 + 5
             )
@@ -798,7 +850,7 @@ pub(super) fn draw(
             d.menu = Menu::Operations;
         }
     }
-    heading(f, "TOWN CONTROL", 676.);
+    heading(f, f.tr("footer.town_control"), 676.);
     text(
         &f.bold,
         country(g.winner()),
@@ -811,8 +863,22 @@ pub(super) fn draw(
         let r = Rect::new(1090., 660., 170., 48.);
         fill(r, if r.contains(m) { 0x496064 } else { 0x304346 });
         outline(r, 1.5, BRASS);
-        center(&f.bold, "Three Valleys", 1175., 680., 15, LIGHT);
-        center(&f.bold, "3-Nation   [D]", 1175., 699., 13, BRASS);
+        center(
+            &f.bold,
+            f.tr("footer.three_valleys"),
+            1175.,
+            680.,
+            15,
+            LIGHT,
+        );
+        center(
+            &f.bold,
+            f.tr("footer.three_nation_tag"),
+            1175.,
+            699.,
+            13,
+            BRASS,
+        );
         if d.menu == Menu::None
             && !d.summary
             && (is_key_pressed(KeyCode::D)

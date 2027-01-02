@@ -1,0 +1,114 @@
+{
+  "entries": [
+    {
+      "id": "scenario_kestrel",
+      "name": "Kestrel Crossing scenario",
+      "path": "scenarios/kestrel.json",
+      "source": "Original WorldWideWar fictional scenario",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "12-province supply regression campaign."
+    },
+    {
+      "id": "scenario_three_valleys",
+      "name": "Three Valleys scenario",
+      "path": "scenarios/three_valleys.json",
+      "source": "Original WorldWideWar fictional scenario",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "3-country land diplomacy campaign."
+    },
+    {
+      "id": "scenario_skerry_strait",
+      "name": "Skerry Strait scenario",
+      "path": "scenarios/skerry_strait.json",
+      "source": "Original WorldWideWar fictional scenario",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "3-country maritime, convoy and air campaign."
+    },
+    {
+      "id": "scenario_narvik_1940",
+      "name": "Narvik 1940 historical scenario",
+      "path": "scenarios/narvik_1940.json",
+      "source": "Original map abstraction from public historical facts (April 1940)",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "No third-party map polygons or copyrighted prose."
+    },
+    {
+      "id": "scenario_low_countries_1940",
+      "name": "Meuse & Scheldt 1940 historical scenario",
+      "path": "scenarios/low_countries_1940.json",
+      "source": "Original map abstraction from public historical facts (May 1940)",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "No third-party map polygons or copyrighted prose."
+    },
+    {
+      "id": "font_liberation_sans_regular",
+      "name": "Liberation Sans Regular",
+      "path": "assets/fonts/LiberationSans-Regular.ttf",
+      "source": "https://github.com/liberationfonts",
+      "spdx": "SIL-OFL-1.1",
+      "license_file": "assets/fonts/LICENSE.txt",
+      "copyright": "Google Corporation (2010), Red Hat, Inc. (2012)",
+      "notes": "Reserved Font Names: Liberation, Arimo, Tinos, Cousine."
+    },
+    {
+      "id": "font_liberation_sans_bold",
+      "name": "Liberation Sans Bold",
+      "path": "assets/fonts/LiberationSans-Bold.ttf",
+      "source": "https://github.com/liberationfonts",
+      "spdx": "SIL-OFL-1.1",
+      "license_file": "assets/fonts/LICENSE.txt",
+      "copyright": "Google Corporation (2010), Red Hat, Inc. (2012)",
+      "notes": "Reserved Font Names: Liberation, Arimo, Tinos, Cousine."
+    },
+    {
+      "id": "font_liberation_serif_bold",
+      "name": "Liberation Serif Bold",
+      "path": "assets/fonts/LiberationSerif-Bold.ttf",
+      "source": "https://github.com/liberationfonts",
+      "spdx": "SIL-OFL-1.1",
+      "license_file": "assets/fonts/LICENSE.txt",
+      "copyright": "Google Corporation (2010), Red Hat, Inc. (2012)",
+      "notes": "Reserved Font Names: Liberation, Arimo, Tinos, Cousine."
+    },
+    {
+      "id": "font_liberation_license",
+      "name": "Liberation Fonts License",
+      "path": "assets/fonts/LICENSE.txt",
+      "source": "https://github.com/liberationfonts",
+      "spdx": "SIL-OFL-1.1",
+      "license_file": "assets/fonts/LICENSE.txt",
+      "copyright": "SIL International / Google Corporation / Red Hat, Inc.",
+      "notes": "Full SIL OFL 1.1 license text."
+    },
+    {
+      "id": "locale_en",
+      "name": "English UI localization catalog",
+      "path": "assets/locales/en.json",
+      "source": "Original WorldWideWar Project UI text",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "Reference UI translation catalog."
+    },
+    {
+      "id": "locale_es",
+      "name": "Spanish UI localization catalog",
+      "path": "assets/locales/es.json",
+      "source": "Original WorldWideWar Project UI text",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE",
+      "copyright": "WorldWideWar Project",
+      "notes": "Spanish UI translation catalog with full placeholder parity."
+    }
+  ]
+}

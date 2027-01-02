@@ -882,3 +882,184 @@ fn intel_fog_recon_and_coalition_exchange() {
         "accepted edited v7 coalition focus"
     );
 }
+
+fn step_narvik(
+    theater: &frontier::diplomacy::Theater,
+    game: &mut frontier::diplomacy::DiplomaticCampaign,
+) {
+    use frontier::diplomacy::{
+        AirMissionKind, AirZone, CountryId, DiplomacyAction::*, SeaLaneId, UnitId,
+    };
+    const NORWAY: CountryId = CountryId(1);
+    const BRITAIN: CountryId = CountryId(2);
+    const GERMANY: CountryId = CountryId(3);
+    const NARVIK: ProvinceId = ProvinceId(300);
+    const BJERKVIK: ProvinceId = ProvinceId(310);
+    const LANE_TJELDSUND: SeaLaneId = SeaLaneId(2);
+    const LANE_APPROACH: SeaLaneId = SeaLaneId(5);
+
+    match game.hour {
+        0 => {
+            game.apply(
+                theater,
+                NORWAY,
+                SetCoalitionFocus {
+                    target: Some(BJERKVIK),
+                },
+            )
+            .unwrap();
+            game.apply(theater, NORWAY, DeployRecon { target: NARVIK })
+                .unwrap();
+            game.apply(
+                theater,
+                BRITAIN,
+                AssignEscorts {
+                    lane: LANE_TJELDSUND,
+                    count: 2,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                BRITAIN,
+                AssignAirMission {
+                    zone: AirZone::SeaLane(LANE_TJELDSUND),
+                    kind: AirMissionKind::Recon,
+                    wings: 1,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                GERMANY,
+                AssignRaiders {
+                    lane: LANE_APPROACH,
+                    count: 1,
+                },
+            )
+            .unwrap();
+        }
+        2 => {
+            game.apply(
+                theater,
+                NORWAY,
+                Move {
+                    unit: UnitId(10),
+                    target: BJERKVIK,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                BRITAIN,
+                Move {
+                    unit: UnitId(21),
+                    target: BJERKVIK,
+                },
+            )
+            .unwrap();
+        }
+        16 => {
+            game.apply(
+                theater,
+                BRITAIN,
+                AssignAirMission {
+                    zone: AirZone::Province(NARVIK),
+                    kind: AirMissionKind::CloseAirSupport,
+                    wings: 1,
+                },
+            )
+            .unwrap();
+        }
+        _ => {}
+    }
+    game.tick(theater);
+}
+
+#[test]
+fn narvik_1940_historical_exchange() {
+    use frontier::diplomacy::{CountryId, DiplomaticCampaign, Theater};
+    const NORWAY: CountryId = CountryId(1);
+    const BRITAIN: CountryId = CountryId(2);
+    const GERMANY: CountryId = CountryId(3);
+    const NARVIK: ProvinceId = ProvinceId(300);
+    const BJERKVIK: ProvinceId = ProvinceId(310);
+
+    let theater = Theater::narvik_1940().unwrap();
+    let mut game = DiplomaticCampaign::new_intel(&theater, SEED, NORWAY);
+    let label = "narvik-1940-v7";
+    let dir = Path::new("target/exchange");
+    let save_path = dir.join(format!("{label}.json"));
+    let trace_path = dir.join(format!("{label}-trace.json"));
+
+    let mut states = vec![game.encode()];
+    for _ in 0..HOURS {
+        step_narvik(&theater, &mut game);
+        states.push(game.encode());
+    }
+    assert!(game.are_allied(NORWAY, BRITAIN));
+    assert!(game.at_war(GERMANY, NORWAY));
+    assert!(game.at_war(GERMANY, BRITAIN));
+
+    let (source, save) = match env::var("KESTREL_EXCHANGE") {
+        Ok(mode) if mode == "verify" => {
+            let (producer, recorded): (String, Vec<String>) =
+                serde_json::from_slice(&fs::read(trace_path).unwrap()).unwrap();
+            assert_eq!(producer, foreign_os());
+            assert_eq!(recorded.len(), states.len());
+            for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
+                assert_eq!(*local, foreign, "{label} replay differs at H{hour}");
+            }
+            (foreign_os(), fs::read_to_string(save_path).unwrap())
+        }
+        Ok(mode) if mode == "export" => {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&save_path, &states[SAVE_AT]).unwrap();
+            fs::write(trace_path, serde_json::to_vec(&(OS, &states)).unwrap()).unwrap();
+            (OS, fs::read_to_string(save_path).unwrap())
+        }
+        Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
+        other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
+    };
+    assert_eq!(save, states[SAVE_AT], "{label} H26 save mismatch");
+    let mut saved = DiplomaticCampaign::load(&theater, &save).expect("H26 narvik v7 save rejected");
+    assert_eq!(saved.version, 7);
+    assert!(saved.maritime.is_some() && saved.intel.is_some());
+    assert_eq!(
+        saved.intel_country(NORWAY).unwrap().coalition_focus,
+        Some(BJERKVIK)
+    );
+
+    let mut resumed = saved.clone();
+    for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
+        if hour > SAVE_AT {
+            step_narvik(&theater, &mut resumed);
+        }
+        assert_eq!(
+            &resumed.encode(),
+            expected,
+            "{label} reload differs at H{hour}"
+        );
+    }
+    println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
+
+    // Reject tampered legal ownership and tampered coalition focus.
+    saved.owners.insert(BJERKVIK, GERMANY);
+    assert!(
+        DiplomaticCampaign::load(&theater, &saved.encode()).is_none(),
+        "accepted edited Narvik legal owner"
+    );
+    let mut bad_focus = DiplomaticCampaign::load(&theater, &save).unwrap();
+    bad_focus
+        .intel
+        .as_mut()
+        .unwrap()
+        .countries
+        .get_mut(&NORWAY)
+        .unwrap()
+        .coalition_focus = Some(NARVIK);
+    assert!(
+        DiplomaticCampaign::load(&theater, &bad_focus.encode()).is_none(),
+        "accepted edited Narvik coalition focus"
+    );
+}

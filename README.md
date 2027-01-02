@@ -18,12 +18,13 @@ Open **Tutorial** or press **F1** to practice solving a supply shortage without 
 - Click **Three Valleys** or press **D** (or launch with `cargo run --locked --release -- --diplomacy`) for the three-country [diplomacy, trade, politics, occupation and peace campaign](docs/diplomacy.md) with Alder, Barrow and Corva.
 - Click **Skerry Strait** from Three Valleys (or launch with `cargo run --locked --release -- --maritime`) for the [maritime, convoy, air mission and amphibious campaign](docs/maritime.md). Press **N** for **Air & Naval** command (escorts, raiders, air superiority, interdiction, CAS, Recon and convoy building).
 - Click **Enable Intel & Fog [I]** inside Three Valleys (or launch with `cargo run --locked --release -- --intel`) for [fog of war, reconnaissance sweeps and coalition planning](docs/intel.md) (`v7`).
+- Click **Scenarios [M]** / **Mods [M]** (or press **M**) to browse [original historical scenarios, external mods, language switching and license provenance](docs/content.md), or press **L** to toggle **English / Español**. Launch directly with `--narvik`, `--meuse`, `--lang es`, `--locale <file>`, `--mod mods/example_baltic_1939`, or `--scenario <file>`. Validate assets and mods headlessly with `cargo run --locked --no-default-features --bin validate`.
 
-New map campaigns save to `www-kestrel-map-v4.json`, `www-kestrel-region-v4.json`, `www-three-valleys-v5.json`, `www-skerry-strait-v6.json` or `www-three-valleys-intel-v7.json` in your home directory. Each Kestrel map loads its newest available format. If the v4 file is absent, Load looks for v3 and then v2. Earlier campaigns keep their own rules and save slot. Choose **Restart** to use the new systems. For the original two-route scenario with its own v1 save, run `cargo run --locked --release -- --classic`.
+New map campaigns save to `www-kestrel-map-v4.json`, `www-kestrel-region-v4.json`, `www-three-valleys-v5.json`, `www-skerry-strait-v6.json`, `www-three-valleys-intel-v7.json`, `www-narvik-1940-v7.json`, `www-meuse-scheldt-1940-v7.json`, or `www-mod-<id>-v7.json` in your home directory. Each Kestrel map loads its newest available format. If the v4 file is absent, Load looks for v3 and then v2. Earlier campaigns keep their own rules and save slot. Choose **Restart** to use the new systems. For the original two-route scenario with its own v1 save, run `cargo run --locked --release -- --classic`.
 
 ## Development and verification
 
-Follow the [roadmap](ROADMAP.md) and [current handoff](CURRENT_STATUS.md).
+Follow the [roadmap](ROADMAP.md), [current handoff](CURRENT_STATUS.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 - [Desktop playtest](docs/step02.md) covers controls, arrival times and the closure.
 - [Windows and Linux replay exchange](docs/step03.md) checks native saves in both directions.

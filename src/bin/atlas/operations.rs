@@ -106,7 +106,7 @@ pub(super) fn draw(w: &World, d: &mut Desk, f: &Type, mouse: Vec2) {
     fill(Rect::new(138., 42., 1004., 80.), INK);
     let side = d.game.player;
     let hour = d.game.hour;
-    text(&f.serif, "Front orders", 168., 95., 38, LIGHT);
+    text(&f.serif, f.tr("ops.title"), 168., 95., 38, LIGHT);
     text(
         &f.bold,
         &format!("{side:?}    /    HOUR  {hour:02}"),
@@ -119,7 +119,7 @@ pub(super) fn draw(w: &World, d: &mut Desk, f: &Type, mouse: Vec2) {
         &f.bold,
         mouse,
         Rect::new(978., 66., 124., 42.),
-        "Close   Esc",
+        f.tr("bar.close_esc"),
         false,
     ) || is_key_pressed(KeyCode::Escape)
     {

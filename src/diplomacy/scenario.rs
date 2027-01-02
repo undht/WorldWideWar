@@ -106,10 +106,38 @@ pub struct UnitSpec {
     pub at: ProvinceId,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InitialAllianceSpec {
+    pub name: String,
+    pub members: Vec<CountryId>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioMetadata {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub historical_date: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub default_intel: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawTheater {
+pub(crate) struct RawTheater {
     name: String,
+    #[serde(default)]
+    metadata: Option<ScenarioMetadata>,
     countries: Vec<CountrySpec>,
     provinces: Vec<TheaterProvince>,
     links: Vec<[ProvinceId; 2]>,
@@ -120,14 +148,17 @@ struct RawTheater {
     #[serde(default)]
     sea_lanes: Vec<SeaLaneSpec>,
     #[serde(default)]
+    initial_alliances: Vec<InitialAllianceSpec>,
+    #[serde(default)]
     initial_wars: Vec<[CountryId; 2]>,
     units: Vec<UnitSpec>,
 }
 
-/// Immutable static scenario definition for multi-country v5/v6 campaigns.
+/// Immutable static scenario definition for multi-country v5/v6/v7 campaigns.
 #[derive(Clone, Debug)]
 pub struct Theater {
     name: String,
+    metadata: Option<ScenarioMetadata>,
     countries: Vec<CountrySpec>,
     country_indices: HashMap<CountryId, usize>,
     provinces: Vec<TheaterProvince>,
@@ -139,6 +170,7 @@ pub struct Theater {
     sea_lanes: Vec<SeaLaneSpec>,
     sea_lane_indices: HashMap<SeaLaneId, usize>,
     sea_lane_links: BTreeMap<(ProvinceId, ProvinceId), SeaLaneId>,
+    initial_alliances: Vec<InitialAllianceSpec>,
     initial_wars: Vec<[CountryId; 2]>,
     units: Vec<UnitSpec>,
 }
@@ -158,238 +190,491 @@ impl Theater {
         Self::from_json(include_str!("../../scenarios/skerry_strait.json"))
     }
 
-    pub fn from_json(input: &str) -> Result<Self, String> {
-        Self::validate(serde_json::from_str(input).map_err(|e| e.to_string())?)
+    /// Embedded original historical Narvik 1940 maritime/coalition scenario.
+    pub fn narvik_1940() -> Result<Self, String> {
+        Self::from_json(include_str!("../../scenarios/narvik_1940.json"))
     }
 
-    fn validate(raw: RawTheater) -> Result<Self, String> {
+    /// Embedded original historical Meuse & Scheldt 1940 land coalition scenario.
+    pub fn low_countries_1940() -> Result<Self, String> {
+        Self::from_json(include_str!("../../scenarios/low_countries_1940.json"))
+    }
+
+    pub fn from_json(input: &str) -> Result<Self, String> {
+        let raw: RawTheater = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        Self::validate(raw)
+    }
+
+    pub(crate) fn validate_raw_all(
+        raw: RawTheater,
+    ) -> Result<Self, Vec<(String, &'static str, String)>> {
         let RawTheater {
             name,
-            mut countries,
-            mut provinces,
+            metadata,
+            countries: raw_countries,
+            provinces: raw_provinces,
             links,
             rails,
             ports,
-            mut sea_lanes,
+            sea_lanes: raw_sea_lanes,
+            initial_alliances,
             initial_wars,
-            mut units,
+            units: raw_units,
         } = raw;
+        let mut errors: Vec<(String, &'static str, String)> = Vec::new();
+
         if name.trim().is_empty() {
-            return Err("scenario name cannot be empty".into());
+            errors.push((
+                "/name".into(),
+                "SCENARIO_NAME",
+                "scenario name cannot be empty".into(),
+            ));
         }
-        if countries.len() < 2 {
-            return Err("scenario requires at least two countries".into());
+        if raw_countries.len() < 2 {
+            errors.push((
+                "/countries".into(),
+                "SCENARIO_COUNTRIES",
+                "scenario requires at least two countries".into(),
+            ));
         }
-        countries.sort_unstable_by_key(|c| c.id);
-        let mut country_indices = HashMap::with_capacity(countries.len());
-        let mut country_codes = HashSet::with_capacity(countries.len());
-        for (idx, c) in countries.iter().enumerate() {
-            if country_indices.insert(c.id, idx).is_some() {
-                return Err(format!("duplicate country ID {}", c.id.0));
+
+        let mut country_indices = HashMap::with_capacity(raw_countries.len());
+        let mut country_codes = HashSet::with_capacity(raw_countries.len());
+        let mut valid_country_ids = BTreeSet::new();
+        for (idx, c) in raw_countries.iter().enumerate() {
+            if !valid_country_ids.insert(c.id) {
+                errors.push((
+                    format!("/countries/{idx}/id"),
+                    "COUNTRY_DUP_ID",
+                    format!("duplicate country ID {}", c.id.0),
+                ));
             }
             if c.name.trim().is_empty() || c.code.trim().is_empty() {
-                return Err(format!("country {} missing name or code", c.id.0));
+                errors.push((
+                    format!("/countries/{idx}"),
+                    "COUNTRY_EMPTY",
+                    format!("country {} missing name or code", c.id.0),
+                ));
             }
             if !country_codes.insert(c.code.clone()) {
-                return Err(format!("duplicate country code {}", c.code));
+                errors.push((
+                    format!("/countries/{idx}/code"),
+                    "COUNTRY_DUP_CODE",
+                    format!("duplicate country code {}", c.code),
+                ));
             }
             if c.factories == 0 {
-                return Err(format!("country {} has no factories", c.id.0));
+                errors.push((
+                    format!("/countries/{idx}/factories"),
+                    "COUNTRY_FACTORIES",
+                    format!("country {} has no factories", c.id.0),
+                ));
             }
         }
 
-        provinces.sort_unstable_by_key(|p| p.id);
-        let mut province_indices = HashMap::with_capacity(provinces.len());
-        let mut centers = HashSet::with_capacity(provinces.len());
+        let mut valid_province_ids = BTreeSet::new();
+        let mut centers = HashSet::with_capacity(raw_provinces.len());
+        let mut province_owners = BTreeMap::new();
         let mut owned_counts: BTreeMap<CountryId, usize> = BTreeMap::new();
-        for (idx, p) in provinces.iter().enumerate() {
-            if province_indices.insert(p.id, idx).is_some() {
-                return Err(format!("duplicate province ID {}", p.id.0));
+        for (idx, p) in raw_provinces.iter().enumerate() {
+            if !valid_province_ids.insert(p.id) {
+                errors.push((
+                    format!("/provinces/{idx}/id"),
+                    "PROV_DUP_ID",
+                    format!("duplicate province ID {}", p.id.0),
+                ));
+            } else {
+                province_owners.insert(p.id, p.owner);
             }
             if p.name.trim().is_empty() {
-                return Err(format!("province {} has no name", p.id.0));
+                errors.push((
+                    format!("/provinces/{idx}/name"),
+                    "PROV_EMPTY_NAME",
+                    format!("province {} has no name", p.id.0),
+                ));
             }
             if !centers.insert(p.center) {
-                return Err(format!("duplicate map center for province {}", p.id.0));
+                errors.push((
+                    format!("/provinces/{idx}/center"),
+                    "PROV_DUP_CENTER",
+                    format!("duplicate map center for province {}", p.id.0),
+                ));
             }
-            if !country_indices.contains_key(&p.owner) {
-                return Err(format!(
-                    "unknown owner {} on province {}",
-                    p.owner.0, p.id.0
+            if !valid_country_ids.contains(&p.owner) {
+                errors.push((
+                    format!("/provinces/{idx}/owner"),
+                    "PROV_OWNER",
+                    format!("unknown owner {} on province {}", p.owner.0, p.id.0),
                 ));
             }
             if let Some(ctrl) = p.controller
-                && !country_indices.contains_key(&ctrl)
+                && !valid_country_ids.contains(&ctrl)
             {
-                return Err(format!(
-                    "unknown controller {} on province {}",
-                    ctrl.0, p.id.0
+                errors.push((
+                    format!("/provinces/{idx}/controller"),
+                    "PROV_CONTROLLER",
+                    format!("unknown controller {} on province {}", ctrl.0, p.id.0),
                 ));
             }
             *owned_counts.entry(p.owner).or_insert(0) += 1;
         }
 
-        for c in &countries {
-            let Some(&depot_idx) = province_indices.get(&c.depot) else {
-                return Err(format!(
-                    "country {} depot {} does not exist",
-                    c.id.0, c.depot.0
-                ));
-            };
-            if provinces[depot_idx].owner != c.id {
-                return Err(format!(
-                    "country {} depot {} is not legally owned by that country",
-                    c.id.0, c.depot.0
-                ));
+        for (idx, c) in raw_countries.iter().enumerate() {
+            match province_owners.get(&c.depot) {
+                None => {
+                    errors.push((
+                        format!("/countries/{idx}/depot"),
+                        "COUNTRY_DEPOT_MISSING",
+                        format!("country {} depot {} does not exist", c.id.0, c.depot.0),
+                    ));
+                }
+                Some(&owner) if owner != c.id => {
+                    errors.push((
+                        format!("/countries/{idx}/depot"),
+                        "COUNTRY_DEPOT_OWNER",
+                        format!(
+                            "country {} depot {} is not legally owned by that country",
+                            c.id.0, c.depot.0
+                        ),
+                    ));
+                }
+                _ => {}
             }
             if owned_counts.get(&c.id).copied().unwrap_or(0) == 0 {
-                return Err(format!("country {} owns no provinces", c.id.0));
+                errors.push((
+                    format!("/countries/{idx}"),
+                    "COUNTRY_NO_PROVINCE",
+                    format!("country {} owns no provinces", c.id.0),
+                ));
             }
         }
 
-        let mut neighbors = vec![vec![]; provinces.len()];
+        let mut raw_adj: BTreeMap<ProvinceId, Vec<ProvinceId>> = BTreeMap::new();
+        for &pid in &valid_province_ids {
+            raw_adj.insert(pid, Vec::new());
+        }
         let mut link_set = BTreeSet::new();
-        for [a, b] in links {
+        for (idx, &[a, b]) in links.iter().enumerate() {
             if a == b {
-                return Err(format!("self-link at province {}", a.0));
+                errors.push((
+                    format!("/links/{idx}"),
+                    "LINK_SELF",
+                    format!("self-link at province {}", a.0),
+                ));
+                continue;
             }
-            let &ia = province_indices
-                .get(&a)
-                .ok_or_else(|| format!("unknown province {}", a.0))?;
-            let &ib = province_indices
-                .get(&b)
-                .ok_or_else(|| format!("unknown province {}", b.0))?;
+            if !valid_province_ids.contains(&a) {
+                errors.push((
+                    format!("/links/{idx}/0"),
+                    "LINK_UNKNOWN",
+                    format!("unknown province {}", a.0),
+                ));
+                continue;
+            }
+            if !valid_province_ids.contains(&b) {
+                errors.push((
+                    format!("/links/{idx}/1"),
+                    "LINK_UNKNOWN",
+                    format!("unknown province {}", b.0),
+                ));
+                continue;
+            }
             let pair = canonical_link(a, b);
             if !link_set.insert(pair) {
-                return Err(format!("duplicate link {} - {}", pair.0.0, pair.1.0));
+                errors.push((
+                    format!("/links/{idx}"),
+                    "LINK_DUP",
+                    format!("duplicate link {} - {}", pair.0.0, pair.1.0),
+                ));
+                continue;
             }
-            neighbors[ia].push(b);
-            neighbors[ib].push(a);
-        }
-        for adj in &mut neighbors {
-            adj.sort_unstable();
+            raw_adj.entry(a).or_default().push(b);
+            raw_adj.entry(b).or_default().push(a);
         }
 
         let mut rail_set = BTreeSet::new();
-        for [a, b] in rails {
+        for (idx, &[a, b]) in rails.iter().enumerate() {
             let pair = canonical_link(a, b);
             if !link_set.contains(&pair) {
-                return Err(format!(
-                    "rail link {} - {} is not a valid map link",
-                    a.0, b.0
+                errors.push((
+                    format!("/rails/{idx}"),
+                    "RAIL_INVALID",
+                    format!("rail link {} - {} is not a valid map link", a.0, b.0),
                 ));
+                continue;
             }
             rail_set.insert(pair);
         }
 
         let mut port_set = BTreeSet::new();
-        for p in ports {
-            if !province_indices.contains_key(&p) {
-                return Err(format!("unknown port province {}", p.0));
+        for (idx, &p) in ports.iter().enumerate() {
+            if !valid_province_ids.contains(&p) {
+                errors.push((
+                    format!("/ports/{idx}"),
+                    "PORT_UNKNOWN",
+                    format!("unknown port province {}", p.0),
+                ));
+                continue;
             }
             port_set.insert(p);
         }
 
-        sea_lanes.sort_unstable_by_key(|l| l.id);
-        let mut sea_lane_indices = HashMap::with_capacity(sea_lanes.len());
+        let mut seen_lane_ids = BTreeSet::new();
         let mut sea_lane_links = BTreeMap::new();
-        let mut all_neighbors = neighbors.clone();
-        for (idx, lane) in sea_lanes.iter().enumerate() {
-            if sea_lane_indices.insert(lane.id, idx).is_some() {
-                return Err(format!("duplicate sea lane ID {}", lane.id.0));
+        let mut raw_all_adj = raw_adj.clone();
+        for (idx, lane) in raw_sea_lanes.iter().enumerate() {
+            if !seen_lane_ids.insert(lane.id) {
+                errors.push((
+                    format!("/sea_lanes/{idx}/id"),
+                    "SEA_DUP_ID",
+                    format!("duplicate sea lane ID {}", lane.id.0),
+                ));
             }
             if lane.name.trim().is_empty() {
-                return Err(format!("sea lane {} has no name", lane.id.0));
+                errors.push((
+                    format!("/sea_lanes/{idx}/name"),
+                    "SEA_EMPTY_NAME",
+                    format!("sea lane {} has no name", lane.id.0),
+                ));
             }
             if lane.hours == 0 || lane.capacity == 0 {
-                return Err(format!(
-                    "sea lane {} must have positive hours and capacity",
-                    lane.id.0
+                errors.push((
+                    format!("/sea_lanes/{idx}"),
+                    "SEA_ZERO_PARAM",
+                    format!(
+                        "sea lane {} must have positive hours and capacity",
+                        lane.id.0
+                    ),
                 ));
             }
             let [a, b] = lane.endpoints;
             if a == b {
-                return Err(format!(
-                    "sea lane {} self-links province {}",
-                    lane.id.0, a.0
+                errors.push((
+                    format!("/sea_lanes/{idx}/endpoints"),
+                    "SEA_SELF",
+                    format!("sea lane {} self-links province {}", lane.id.0, a.0),
                 ));
+                continue;
             }
-            let &ia = province_indices
-                .get(&a)
-                .ok_or_else(|| format!("sea lane {} unknown province {}", lane.id.0, a.0))?;
-            let &ib = province_indices
-                .get(&b)
-                .ok_or_else(|| format!("sea lane {} unknown province {}", lane.id.0, b.0))?;
+            if !valid_province_ids.contains(&a) {
+                errors.push((
+                    format!("/sea_lanes/{idx}/endpoints/0"),
+                    "SEA_UNKNOWN_PROV",
+                    format!("sea lane {} unknown province {}", lane.id.0, a.0),
+                ));
+                continue;
+            }
+            if !valid_province_ids.contains(&b) {
+                errors.push((
+                    format!("/sea_lanes/{idx}/endpoints/1"),
+                    "SEA_UNKNOWN_PROV",
+                    format!("sea lane {} unknown province {}", lane.id.0, b.0),
+                ));
+                continue;
+            }
             let pair = canonical_link(a, b);
             if link_set.contains(&pair) {
-                return Err(format!(
-                    "sea lane {} duplicates land link {} - {}",
-                    lane.id.0, pair.0.0, pair.1.0
+                errors.push((
+                    format!("/sea_lanes/{idx}/endpoints"),
+                    "SEA_DUP_LAND",
+                    format!(
+                        "sea lane {} duplicates land link {} - {}",
+                        lane.id.0, pair.0.0, pair.1.0
+                    ),
                 ));
+                continue;
             }
             if sea_lane_links.insert(pair, lane.id).is_some() {
-                return Err(format!(
-                    "duplicate sea lane between {} and {}",
-                    pair.0.0, pair.1.0
+                errors.push((
+                    format!("/sea_lanes/{idx}/endpoints"),
+                    "SEA_DUP_PAIR",
+                    format!("duplicate sea lane between {} and {}", pair.0.0, pair.1.0),
                 ));
+                continue;
             }
-            all_neighbors[ia].push(b);
-            all_neighbors[ib].push(a);
-        }
-        for adj in &mut all_neighbors {
-            adj.sort_unstable();
+            raw_all_adj.entry(a).or_default().push(b);
+            raw_all_adj.entry(b).or_default().push(a);
         }
 
-        for &[a, b] in &initial_wars {
-            if a == b {
-                return Err("initial war cannot pit a country against itself".into());
+        let mut member_to_alliance: BTreeMap<CountryId, usize> = BTreeMap::new();
+        for (idx, al) in initial_alliances.iter().enumerate() {
+            if al.name.trim().is_empty() {
+                errors.push((
+                    format!("/initial_alliances/{idx}/name"),
+                    "ALLIANCE_EMPTY_NAME",
+                    "initial alliance name cannot be empty".into(),
+                ));
             }
-            if !country_indices.contains_key(&a) || !country_indices.contains_key(&b) {
-                return Err("initial war references unknown country".into());
+            let mut local = BTreeSet::new();
+            for (midx, &member) in al.members.iter().enumerate() {
+                if !valid_country_ids.contains(&member) {
+                    errors.push((
+                        format!("/initial_alliances/{idx}/members/{midx}"),
+                        "ALLIANCE_UNKNOWN_COUNTRY",
+                        format!("initial alliance references unknown country {}", member.0),
+                    ));
+                    continue;
+                }
+                if !local.insert(member) {
+                    errors.push((
+                        format!("/initial_alliances/{idx}/members/{midx}"),
+                        "ALLIANCE_DUP_MEMBER",
+                        format!("duplicate member {} in initial alliance", member.0),
+                    ));
+                    continue;
+                }
+                if member_to_alliance.insert(member, idx).is_some() {
+                    errors.push((
+                        format!("/initial_alliances/{idx}/members/{midx}"),
+                        "ALLIANCE_MULTI",
+                        format!("country {} belongs to multiple initial alliances", member.0),
+                    ));
+                }
+            }
+            if local.len() < 2 {
+                errors.push((
+                    format!("/initial_alliances/{idx}/members"),
+                    "ALLIANCE_TOO_SMALL",
+                    "initial alliance requires at least two unique countries".into(),
+                ));
+            }
+        }
+
+        let mut seen_wars = BTreeSet::new();
+        for (idx, &[a, b]) in initial_wars.iter().enumerate() {
+            if a == b {
+                errors.push((
+                    format!("/initial_wars/{idx}"),
+                    "WAR_SELF",
+                    "initial war cannot pit a country against itself".into(),
+                ));
+                continue;
+            }
+            if !valid_country_ids.contains(&a) || !valid_country_ids.contains(&b) {
+                errors.push((
+                    format!("/initial_wars/{idx}"),
+                    "WAR_UNKNOWN",
+                    "initial war references unknown country".into(),
+                ));
+                continue;
+            }
+            let pair = if a <= b { (a, b) } else { (b, a) };
+            if !seen_wars.insert(pair) {
+                errors.push((
+                    format!("/initial_wars/{idx}"),
+                    "WAR_DUP",
+                    format!("duplicate initial war {} - {}", pair.0.0, pair.1.0),
+                ));
+            }
+            if let (Some(&aa), Some(&ab)) = (member_to_alliance.get(&a), member_to_alliance.get(&b))
+                && aa == ab
+            {
+                errors.push((
+                    format!("/initial_wars/{idx}"),
+                    "WAR_ALLY_CONFLICT",
+                    format!(
+                        "initial war between {} and {} conflicts with initial alliance",
+                        a.0, b.0
+                    ),
+                ));
             }
         }
 
         // Verify the combined land + sea theater graph is connected so all countries can interact.
-        if !provinces.is_empty() {
-            let mut seen = vec![false; provinces.len()];
-            seen[0] = true;
-            let mut stack = vec![0];
+        if let Some(&start_id) = valid_province_ids.first() {
+            let mut seen = BTreeSet::from([start_id]);
+            let mut stack = vec![start_id];
             while let Some(cur) = stack.pop() {
-                for id in &all_neighbors[cur] {
-                    let next = province_indices[id];
-                    if !seen[next] {
-                        seen[next] = true;
-                        stack.push(next);
+                if let Some(nbrs) = raw_all_adj.get(&cur) {
+                    for &next in nbrs {
+                        if seen.insert(next) {
+                            stack.push(next);
+                        }
                     }
                 }
             }
-            if let Some((idx, _)) = seen.iter().enumerate().find(|&(_, &ok)| !ok) {
-                return Err(format!("disconnected province {}", provinces[idx].id.0));
+            for (idx, p) in raw_provinces.iter().enumerate() {
+                if valid_province_ids.contains(&p.id) && !seen.contains(&p.id) {
+                    errors.push((
+                        format!("/provinces/{idx}"),
+                        "PROV_DISCONNECTED",
+                        format!("disconnected province {}", p.id.0),
+                    ));
+                }
             }
         }
 
-        units.sort_unstable_by_key(|u| u.id);
-        let mut unit_ids = HashSet::with_capacity(units.len());
-        for u in &units {
+        let mut unit_ids = HashSet::with_capacity(raw_units.len());
+        for (idx, u) in raw_units.iter().enumerate() {
             if !unit_ids.insert(u.id) {
-                return Err(format!("duplicate unit ID {}", u.id.0));
+                errors.push((
+                    format!("/units/{idx}/id"),
+                    "UNIT_DUP_ID",
+                    format!("duplicate unit ID {}", u.id.0),
+                ));
             }
-            if !country_indices.contains_key(&u.owner) {
-                return Err(format!("unit {} has unknown owner {}", u.id.0, u.owner.0));
+            if !valid_country_ids.contains(&u.owner) {
+                errors.push((
+                    format!("/units/{idx}/owner"),
+                    "UNIT_OWNER",
+                    format!("unit {} has unknown owner {}", u.id.0, u.owner.0),
+                ));
             }
-            if !province_indices.contains_key(&u.at) {
-                return Err(format!(
-                    "unit {} starts at unknown province {}",
-                    u.id.0, u.at.0
+            if !valid_province_ids.contains(&u.at) {
+                errors.push((
+                    format!("/units/{idx}/at"),
+                    "UNIT_LOCATION",
+                    format!("unit {} starts at unknown province {}", u.id.0, u.at.0),
                 ));
             }
             if u.code.trim().is_empty() || u.name.trim().is_empty() {
-                return Err(format!("unit {} missing code or name", u.id.0));
+                errors.push((
+                    format!("/units/{idx}"),
+                    "UNIT_EMPTY",
+                    format!("unit {} missing code or name", u.id.0),
+                ));
             }
         }
 
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        let mut countries = raw_countries;
+        countries.sort_unstable_by_key(|c| c.id);
+        for (idx, c) in countries.iter().enumerate() {
+            country_indices.insert(c.id, idx);
+        }
+        let mut provinces = raw_provinces;
+        provinces.sort_unstable_by_key(|p| p.id);
+        let mut province_indices = HashMap::with_capacity(provinces.len());
+        for (idx, p) in provinces.iter().enumerate() {
+            province_indices.insert(p.id, idx);
+        }
+        let mut neighbors = vec![vec![]; provinces.len()];
+        let mut all_neighbors = vec![vec![]; provinces.len()];
+        for (idx, p) in provinces.iter().enumerate() {
+            if let Some(mut adj) = raw_adj.remove(&p.id) {
+                adj.sort_unstable();
+                neighbors[idx] = adj;
+            }
+            if let Some(mut adj) = raw_all_adj.remove(&p.id) {
+                adj.sort_unstable();
+                all_neighbors[idx] = adj;
+            }
+        }
+        let mut sea_lanes = raw_sea_lanes;
+        sea_lanes.sort_unstable_by_key(|l| l.id);
+        let mut sea_lane_indices = HashMap::with_capacity(sea_lanes.len());
+        for (idx, lane) in sea_lanes.iter().enumerate() {
+            sea_lane_indices.insert(lane.id, idx);
+        }
+        let mut units = raw_units;
+        units.sort_unstable_by_key(|u| u.id);
+
         Ok(Self {
             name,
+            metadata,
             countries,
             country_indices,
             provinces,
@@ -401,13 +686,26 @@ impl Theater {
             sea_lanes,
             sea_lane_indices,
             sea_lane_links,
+            initial_alliances,
             initial_wars,
             units,
         })
     }
 
+    fn validate(raw: RawTheater) -> Result<Self, String> {
+        Self::validate_raw_all(raw).map_err(|mut errs| errs.remove(0).2)
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn metadata(&self) -> Option<&ScenarioMetadata> {
+        self.metadata.as_ref()
+    }
+
+    pub fn initial_alliances(&self) -> &[InitialAllianceSpec] {
+        &self.initial_alliances
     }
 
     pub fn has_maritime(&self) -> bool {

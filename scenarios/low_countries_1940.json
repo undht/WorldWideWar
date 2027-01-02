@@ -1,0 +1,98 @@
+{
+  "name": "Meuse & Scheldt 1940",
+  "metadata": {
+    "id": "low_countries_1940",
+    "historical_date": "1940-05-10",
+    "summary": "French and Belgian forces hold the rail junctions from Antwerp to Sedan against an offensive through the Ardennes.",
+    "author": "WorldWideWar Project",
+    "license": "GPL-3.0-or-later",
+    "sources": [
+      "Original map abstraction derived from public historical facts of the May 1940 Battle of France and the Low Countries."
+    ],
+    "default_intel": true
+  },
+  "countries": [
+    {
+      "id": 1,
+      "code": "FR",
+      "name": "France",
+      "fill": 9940176,
+      "marker": 2508650,
+      "accent": 10145779,
+      "depot": 100,
+      "factories": 4,
+      "starting_stock": 660,
+      "starting_political": 12
+    },
+    {
+      "id": 2,
+      "code": "BE",
+      "name": "Belgium",
+      "fill": 10074021,
+      "marker": 1531481,
+      "accent": 9755338,
+      "depot": 200,
+      "factories": 3,
+      "starting_stock": 620,
+      "starting_political": 12
+    },
+    {
+      "id": 3,
+      "code": "DE",
+      "name": "Germany",
+      "fill": 14066314,
+      "marker": 9518898,
+      "accent": 16755857,
+      "depot": 300,
+      "factories": 5,
+      "starting_stock": 700,
+      "starting_political": 12
+    }
+  ],
+  "provinces": [
+    {"id": 100, "name": "Reims",        "center": [1, 6],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 110, "name": "Lille",        "center": [0, 2],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 120, "name": "Valenciennes", "center": [2, 3],  "terrain": "plains", "owner": 1, "controller": 1},
+    {"id": 130, "name": "Sedan",        "center": [4, 6],  "terrain": "forest", "owner": 1, "controller": 1},
+    {"id": 140, "name": "Montmédy",     "center": [5, 8],  "terrain": "hills",  "owner": 1, "controller": 1},
+    {"id": 200, "name": "Brussels",     "center": [4, 2],  "terrain": "urban",  "owner": 2, "controller": 2},
+    {"id": 210, "name": "Antwerp",      "center": [4, 0],  "terrain": "urban",  "owner": 2, "controller": 2},
+    {"id": 220, "name": "Namur",        "center": [5, 4],  "terrain": "plains", "owner": 2, "controller": 2},
+    {"id": 230, "name": "Liège",        "center": [7, 2],  "terrain": "hills",  "owner": 2, "controller": 2},
+    {"id": 240, "name": "Bastogne",     "center": [7, 5],  "terrain": "forest", "owner": 2, "controller": 2},
+    {"id": 300, "name": "Koblenz",      "center": [12, 3], "terrain": "urban",  "owner": 3, "controller": 3},
+    {"id": 310, "name": "Aachen",       "center": [9, 1],  "terrain": "urban",  "owner": 3, "controller": 3},
+    {"id": 320, "name": "Eifel",        "center": [10, 4], "terrain": "forest", "owner": 3, "controller": 3},
+    {"id": 330, "name": "Bitburg",      "center": [9, 6],  "terrain": "hills",  "owner": 3, "controller": 3},
+    {"id": 340, "name": "Trier",        "center": [11, 7], "terrain": "hills",  "owner": 3, "controller": 3}
+  ],
+  "links": [
+    [100, 120], [100, 130], [100, 140], [110, 120], [120, 130], [130, 140],
+    [200, 210], [200, 220], [200, 230], [210, 230], [220, 230], [220, 240], [230, 240],
+    [110, 200], [120, 220], [130, 220], [130, 240],
+    [300, 310], [300, 320], [300, 340], [310, 320], [320, 330], [320, 340], [330, 340],
+    [230, 310], [240, 320], [240, 330], [140, 330]
+  ],
+  "rails": [
+    [100, 130],
+    [110, 200],
+    [200, 220],
+    [230, 310],
+    [300, 320]
+  ],
+  "initial_alliances": [
+    {"name": "Western Allies", "members": [1, 2]}
+  ],
+  "initial_wars": [
+    [3, 1],
+    [3, 2]
+  ],
+  "units": [
+    {"id": 10, "owner": 1, "code": "F1", "name": "2nd Army",   "at": 130},
+    {"id": 11, "owner": 1, "code": "F2", "name": "7th Army",   "at": 110},
+    {"id": 20, "owner": 2, "code": "B1", "name": "1st Corps",  "at": 200},
+    {"id": 21, "owner": 2, "code": "B2", "name": "3rd Corps",  "at": 230},
+    {"id": 30, "owner": 3, "code": "G1", "name": "Panzer XIX", "at": 320},
+    {"id": 31, "owner": 3, "code": "G2", "name": "Army Grp B", "at": 310}
+  ]
+}

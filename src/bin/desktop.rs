@@ -83,35 +83,79 @@ fn config() -> Conf {
 fn flag(name: &str) -> bool {
     std::env::args().any(|arg| arg == name)
 }
+pub(crate) fn arg_value(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let prefix = format!("{name}=");
+    for i in 1..args.len() {
+        if args[i] == name {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = args[i].strip_prefix(&prefix) {
+            return Some(rest.to_owned());
+        }
+    }
+    None
+}
+fn load_startup_locale() -> frontier::locale::Locale {
+    use frontier::{content, locale::Locale};
+    let base_code = arg_value("--lang").unwrap_or_else(|| "en".into());
+    let base = Locale::builtin(&base_code).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    if let Some(loc_path) = arg_value("--locale") {
+        let path = std::path::Path::new(&loc_path);
+        match content::validate_locale_file(path, &base, false) {
+            Ok(cat) => {
+                let mut merged = base;
+                merged.merge_overrides(&cat);
+                return merged;
+            }
+            Err(report) => {
+                eprintln!("{report}");
+                std::process::exit(1);
+            }
+        }
+    }
+    base
+}
 #[macroquad::main(config)]
 async fn main() {
     if !flag("--classic") {
         return atlas::run().await;
     }
+    let mut loc = load_startup_locale();
     let mut g = Game::new(1);
     let mut speed = 0;
     let mut elapsed = 0.;
-    let mut note = "Choose a route for 1st Brigade, then press Play.";
+    let mut note = loc.tr("classic.hint_start").to_owned();
     let path = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
         .unwrap_or_default()
         .join("www-kestrel-v1.json");
     loop {
+        if is_key_pressed(KeyCode::L) {
+            let next = if loc.code() == "es" { "en" } else { "es" };
+            if let Ok(l) = frontier::locale::Locale::builtin(next) {
+                loc = l;
+            }
+        }
         clear_background(Color::from_hex(0x10232b));
-        label("KESTREL CROSSING", 30., 45., 34., WHITE);
+        label(loc.tr("classic.title"), 30., 45., 34., WHITE);
+        label(loc.tr("classic.subtitle"), 30., 75., 20., LIGHTGRAY);
+        let hr = format!("{:02}", g.hour);
         label(
-            "Control the town at hour 72 by earning more combat points.",
-            30.,
-            75.,
-            20.,
-            LIGHTGRAY,
+            &loc.fmt("classic.hour", &[("hour", &hr)]),
+            754.,
+            46.,
+            26.,
+            GOLD,
         );
-        label(&format!("HOUR {:02} / 72", g.hour), 754., 46., 26., GOLD);
         for r in 0..2 {
             let y = 148. + r as f32 * 110.;
             let c = if r == 0 { GOLD } else { SKYBLUE };
-            let name = ["Rail junction", "Valley road"][r];
+            let name = [loc.tr("classic.rail"), loc.tr("classic.road")][r];
             let n = g.supply(0, r);
             if button(30., y - 20., 180., name, g.route[0] == r) {
                 g.order(0, r)
@@ -175,32 +219,33 @@ async fn main() {
             "Fully supplied. Rail closes from H22 until H30."
         };
         label(msg, 30., 380., 21., GOLD);
-        label(
-            "After arrival, each point of supply above enemy power earns one combat point.",
-            30.,
-            411.,
-            19.,
-            LIGHTGRAY,
-        );
-        for (i, s) in ["Pause", "Play", "Fast"].iter().enumerate() {
+        label(loc.tr("classic.rule"), 30., 411., 19., LIGHTGRAY);
+        for (i, s) in [
+            loc.tr("classic.pause"),
+            loc.tr("classic.play"),
+            loc.tr("classic.fast"),
+        ]
+        .iter()
+        .enumerate()
+        {
             if button(30. + 110. * i as f32, 450., 100., s, speed == i) {
                 speed = i
             }
         }
-        if button(470., 450., 110., "Restart", false) {
+        if button(470., 450., 110., loc.tr("classic.restart"), false) {
             g = Game::new(g.seed);
             speed = 0;
             elapsed = 0.;
-            note = "Scenario restarted."
+            note = "Scenario restarted.".into()
         }
-        if button(600., 450., 110., "Save", false) {
+        if button(600., 450., 110., loc.tr("classic.save"), false) {
             note = if std::fs::write(&path, g.encode()).is_ok() {
-                "Saved."
+                "Saved.".into()
             } else {
-                "Save failed."
+                "Save failed.".into()
             }
         }
-        if button(730., 450., 110., "Load", false) {
+        if button(730., 450., 110., loc.tr("classic.load"), false) {
             if let Some(saved) = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| Game::load(&s))
@@ -208,12 +253,12 @@ async fn main() {
                 g = saved;
                 speed = 0;
                 elapsed = 0.;
-                note = "Loaded."
+                note = "Loaded.".into()
             } else {
-                note = "No valid save found."
+                note = "No valid save found.".into()
             }
         }
-        label(note, 30., 550., 20., LIGHTGRAY);
+        label(&note, 30., 550., 20., LIGHTGRAY);
         elapsed += get_frame_time() * [0., 1., 6.][speed];
         while elapsed >= 1. && g.hour < 72 {
             g.order(1, g.ai(1));

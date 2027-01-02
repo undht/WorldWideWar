@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {
+      "id": "baltic_manifest",
+      "name": "Baltic Corridor 1939 mod manifest",
+      "path": "mod.json",
+      "source": "Original WorldWideWar Project example mod",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE.txt",
+      "copyright": "WorldWideWar Project",
+      "notes": "Example external mod metadata."
+    },
+    {
+      "id": "baltic_scenario",
+      "name": "Baltic Corridor 1939 scenario",
+      "path": "scenario.json",
+      "source": "Original map abstraction from public historical facts (September 1939)",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE.txt",
+      "copyright": "WorldWideWar Project",
+      "notes": "No third-party map polygons or copyrighted text."
+    },
+    {
+      "id": "baltic_locale_en",
+      "name": "Baltic Corridor 1939 English locale",
+      "path": "locales/en.json",
+      "source": "Original WorldWideWar Project text",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE.txt",
+      "copyright": "WorldWideWar Project",
+      "notes": "Mod locale override."
+    },
+    {
+      "id": "baltic_locale_es",
+      "name": "Baltic Corridor 1939 Spanish locale",
+      "path": "locales/es.json",
+      "source": "Original WorldWideWar Project text",
+      "spdx": "GPL-3.0-or-later",
+      "license_file": "LICENSE.txt",
+      "copyright": "WorldWideWar Project",
+      "notes": "Mod locale override."
+    }
+  ]
+}
