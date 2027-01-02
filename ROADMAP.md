@@ -40,7 +40,7 @@ Break each row into individually testable tasks when it becomes active. Keep AI,
 | 16 ✓ | [Research, doctrines, formation design and command groups](docs/staff.md) | A researched upgrade changes a battle through documented modifiers and survives reload. |
 | 17 ✓ | [Front planning, reserves, encirclement and weather](docs/operations.md) | [Adaptive relief](docs/relief.md) restores supply in 24 of 24 trials with one order each. |
 | 18 | [Politics, trade, diplomacy, occupation and peace](docs/diplomacy.md) implemented on Linux. Windows CI verification pending. | Three countries form an alliance, fight and settle territory with consistent ownership. |
-| 19 | Air missions, naval routes, convoys and amphibious operations | Interdiction changes deliveries. Escorts mitigate it at a measurable cost. |
+| 19 | [Air missions, naval routes, convoys and amphibious operations](docs/maritime.md) implemented on Linux. Windows CI verification pending. | Interdiction changes deliveries. Escorts mitigate it at a measurable cost. |
 | 20 | Intelligence, uncertainty and coalition planning | Hidden enemy movements cannot affect AI decisions without an observation. |
 | 21 | Original historical scenarios, localization and mod validation | Document source licenses. Validate an example scenario and report bad content with file locations. |
 | 22 | Network commands, synchronization, reconnect and dedicated servers | Windows and Linux complete a mixed session and recover from a disconnect with identical state. |

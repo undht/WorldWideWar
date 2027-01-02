@@ -1,7 +1,9 @@
-//! Multi-country politics, trade, diplomacy, occupation and peace (v5).
+//! Multi-country politics, trade, diplomacy, occupation, peace (v5) and
+//! air/naval/amphibious maritime operations (v6).
 //! Coexists alongside v1 classic and v2–v4 two-country Kestrel campaigns.
 mod actions;
 pub mod ai;
+mod maritime;
 mod scenario;
 mod sim;
 
@@ -9,9 +11,14 @@ pub use actions::{
     Alliance, AllianceProposal, DiplomacyAction, DiplomacyBattle, PeaceProposal, PolicyKind,
     RecordedAction, TerritoryTerm, TradeAgreement, TradeGood, TradeOffer, Treaty, Truce, War,
 };
+pub use maritime::{
+    AIR_WING_COST_STOCK, AMPHIBIOUS_PENALTY, AirMissionKind, AirMissionOrder, AirZone,
+    CONVOY_BUILD_COUNT, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, ESCORT_COST_STOCK, LaneSnapshot,
+    MaritimeCountry, MaritimeState, RAIDER_COST_STOCK, VERSION_MARITIME,
+};
 pub use scenario::{
-    AgreementId, AllianceId, CountryId, CountrySpec, OfferId, ProposalId, Theater, TheaterProvince,
-    UnitId, UnitSpec, WarId,
+    AgreementId, AllianceId, CountryId, CountrySpec, OfferId, ProposalId, SeaLaneId, SeaLaneSpec,
+    Theater, TheaterProvince, UnitId, UnitSpec, WarId,
 };
 
 use crate::{
@@ -89,6 +96,10 @@ pub struct CountryState {
     pub changes: u32,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Dynamic formation state owned by a specific country.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TheaterUnit {
@@ -100,12 +111,18 @@ pub struct TheaterUnit {
     pub strength: u32,
     pub supply: Delivery,
     pub isolated: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sea_transit: Option<SeaLaneId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub amphibious_landing: bool,
 }
 
 impl TheaterUnit {
     pub(crate) fn stop(&mut self) {
         self.path.clear();
         self.remaining = 0;
+        self.sea_transit = None;
+        self.amphibious_landing = false;
     }
 
     pub fn power(&self, holding: bool) -> u32 {
@@ -116,7 +133,7 @@ impl TheaterUnit {
     }
 }
 
-/// Canonical v5 multi-country campaign state.
+/// Canonical v5 (diplomacy) and v6 (maritime) multi-country campaign state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomaticCampaign {
     pub version: u8,
@@ -145,6 +162,8 @@ pub struct DiplomaticCampaign {
     pub messages: Vec<String>,
     pub next_id: u32,
     pub orders: Vec<RecordedAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maritime: Option<MaritimeState>,
 }
 
 impl DiplomaticCampaign {
@@ -209,12 +228,19 @@ impl DiplomaticCampaign {
                     strength: 90 - roll % 10,
                     supply: Delivery::default(),
                     isolated: 0,
+                    sea_transit: None,
+                    amphibious_landing: false,
                 }
             })
             .collect();
 
+        let has_maritime = theater.has_maritime();
         let mut game = Self {
-            version: VERSION,
+            version: if has_maritime {
+                VERSION_MARITIME
+            } else {
+                VERSION
+            },
             scenario: theater.name().to_owned(),
             player,
             seed,
@@ -236,7 +262,25 @@ impl DiplomaticCampaign {
             messages: Vec::new(),
             next_id: 1,
             orders: Vec::new(),
+            maritime: has_maritime.then(|| MaritimeState::from_theater(theater)),
         };
+        for &[a, b] in theater.initial_wars() {
+            let war_id = WarId(game.alloc_id());
+            let name_a = theater.country(a).map_or("?", |c| c.name.as_str());
+            let name_b = theater.country(b).map_or("?", |c| c.name.as_str());
+            game.wars.insert(
+                war_id,
+                War {
+                    id: war_id,
+                    name: format!("{name_a}–{name_b} War"),
+                    leader_attacker: a,
+                    leader_defender: b,
+                    attackers: BTreeSet::from([a]),
+                    defenders: BTreeSet::from([b]),
+                    started_hour: 0,
+                },
+            );
+        }
         let initial = game.forecast(theater);
         for u in &mut game.units {
             if let Some(delivery) = initial.get(&u.id) {
@@ -247,14 +291,20 @@ impl DiplomaticCampaign {
     }
 
     pub fn encode(&self) -> String {
-        serde_json::to_string(self).expect("serializable v5 campaign")
+        serde_json::to_string(self).expect("serializable v5/v6 campaign")
     }
 
-    /// Rebuild strictly from the validated v5 command journal and verify full
-    /// state equality to reject tampered ownership, stocks, treaties or counters.
+    /// Rebuild strictly from the validated v5/v6 command journal and verify full
+    /// state equality to reject tampered ownership, stocks, treaties, convoys or counters.
     pub fn load(theater: &Theater, input: &str) -> Option<Self> {
         let saved: Self = serde_json::from_str(input).ok()?;
-        if saved.version != VERSION
+        let expected_version = if theater.has_maritime() {
+            VERSION_MARITIME
+        } else {
+            VERSION
+        };
+        if saved.version != expected_version
+            || saved.maritime.is_some() != theater.has_maritime()
             || saved.hour > END
             || saved.scenario != theater.name()
             || theater.country(saved.player).is_none()
@@ -302,6 +352,10 @@ impl DiplomaticCampaign {
 
     pub fn country_state(&self, country: CountryId) -> Option<&CountryState> {
         self.countries.get(&country)
+    }
+
+    pub fn maritime_country(&self, country: CountryId) -> Option<&MaritimeCountry> {
+        self.maritime.as_ref()?.countries.get(&country)
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&TheaterUnit> {

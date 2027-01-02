@@ -357,13 +357,17 @@ mod tests {
         for world in [World::kestrel().unwrap(), World::regional().unwrap()] {
             check_edges(&Atlas::new(&world));
         }
-        let theater = frontier::diplomacy::Theater::three_valleys().unwrap();
-        let sites: Vec<_> = theater
-            .provinces()
-            .iter()
-            .map(|p| (p.id, p.center))
-            .collect();
-        check_edges(&Atlas::from_sites(&sites));
+        for theater in [
+            frontier::diplomacy::Theater::three_valleys().unwrap(),
+            frontier::diplomacy::Theater::skerry_strait().unwrap(),
+        ] {
+            let sites: Vec<_> = theater
+                .provinces()
+                .iter()
+                .map(|p| (p.id, p.center))
+                .collect();
+            check_edges(&Atlas::from_sites(&sites));
+        }
     }
 
     fn check_edges(atlas: &Atlas) {

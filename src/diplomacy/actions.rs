@@ -1,9 +1,10 @@
 //! Diplomatic state types, atomic command validation, and deterministic
 //! simultaneous batch resolution.
 use super::{
-    ALLIANCE_COST, AgreementId, AllianceId, CountryId, DiplomaticCampaign, EMBARGO_COST, END,
-    LEAVE_ALLIANCE_COST, OfferId, ProposalId, REQUISITION_COOLDOWN, REQUISITION_COST, Theater,
-    UnitId, WAR_COST, WAR_ECONOMY_COST, WarId,
+    ALLIANCE_COST, AgreementId, AirMissionKind, AirMissionOrder, AirZone, AllianceId,
+    CONVOY_BUILD_COUNT, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL, CountryId, DiplomaticCampaign,
+    EMBARGO_COST, END, LEAVE_ALLIANCE_COST, OfferId, ProposalId, REQUISITION_COOLDOWN,
+    REQUISITION_COST, SeaLaneId, Theater, UnitId, WAR_COST, WAR_ECONOMY_COST, WarId,
 };
 use crate::{
     industry::IndustryOrder,
@@ -111,6 +112,20 @@ pub enum DiplomacyAction {
     RejectPeace {
         proposal: ProposalId,
     },
+    AssignEscorts {
+        lane: SeaLaneId,
+        count: u32,
+    },
+    AssignRaiders {
+        lane: SeaLaneId,
+        count: u32,
+    },
+    AssignAirMission {
+        zone: AirZone,
+        kind: AirMissionKind,
+        wings: u32,
+    },
+    BuildConvoys,
 }
 
 impl DiplomacyAction {
@@ -133,9 +148,16 @@ impl DiplomacyAction {
             Self::AcceptTrade { .. } => 12,
             Self::ProposeTrade { .. } => 13,
             Self::EnactPolicy(_) => 14,
-            Self::Industry(_) | Self::Research(_) | Self::Doctrine(_) | Self::Design { .. } => 15,
-            Self::CancelMove { .. } => 16,
-            Self::Move { .. } => 17,
+            Self::Industry(_)
+            | Self::Research(_)
+            | Self::Doctrine(_)
+            | Self::Design { .. }
+            | Self::BuildConvoys => 15,
+            Self::AssignEscorts { .. }
+            | Self::AssignRaiders { .. }
+            | Self::AssignAirMission { .. } => 16,
+            Self::CancelMove { .. } => 17,
+            Self::Move { .. } => 18,
         }
     }
 
@@ -163,6 +185,21 @@ impl DiplomacyAction {
             Self::Research(_) => (2, 0),
             Self::Doctrine(_) => (3, 0),
             Self::Design { unit, .. } => (unit.0, 0),
+            Self::BuildConvoys => (4, 0),
+            Self::AssignEscorts { lane, count } => (1, lane.0.saturating_mul(100) + count),
+            Self::AssignRaiders { lane, count } => (2, lane.0.saturating_mul(100) + count),
+            Self::AssignAirMission { zone, kind, wings } => {
+                let kind_rank = match kind {
+                    AirMissionKind::AirSuperiority => 3,
+                    AirMissionKind::Interdiction => 4,
+                    AirMissionKind::CloseAirSupport => 5,
+                };
+                let zone_key = match zone {
+                    AirZone::Province(p) => p.0.saturating_mul(2),
+                    AirZone::SeaLane(l) => l.0.saturating_mul(2) + 1,
+                };
+                (kind_rank, zone_key.saturating_mul(100) + wings)
+            }
             Self::CancelMove { unit } => (unit.0, 0),
             Self::Move { unit, target } => (unit.0, target.0),
         }
@@ -317,7 +354,8 @@ impl DiplomaticCampaign {
 
     /// A trade route is open iff both countries control their own depots and
     /// some path connects those depots without crossing territory controlled by
-    /// an enemy of either country or a country embargoing either party.
+    /// an enemy of either country or a country embargoing either party (and any
+    /// sea lane crossed has convoys and non-zero effective capacity).
     pub fn has_trade_route(&self, theater: &Theater, a: CountryId, b: CountryId) -> bool {
         if a == b || self.at_war(a, b) || self.embargoed(a, b) {
             return false;
@@ -336,8 +374,26 @@ impl DiplomaticCampaign {
                 && !self.embargoed(ctrl, a)
                 && !self.embargoed(ctrl, b)
         };
+        if self.maritime.is_none() {
+            return theater
+                .route(depot_a, depot_b, passable, passable)
+                .is_some();
+        }
+        let ops = self.preview_maritime_ops(theater);
+        let convoys_a = self.maritime_country(a).map_or(0, |c| c.convoys);
+        let convoys_b = self.maritime_country(b).map_or(0, |c| c.convoys);
         theater
-            .route(depot_a, depot_b, passable, passable)
+            .route_with_edges(depot_a, depot_b, true, passable, passable, |u, v| {
+                let Some(lane) = theater.sea_lane_between(u, v) else {
+                    return true;
+                };
+                if convoys_a == 0 && convoys_b == 0 {
+                    return false;
+                }
+                let ok_a = convoys_a == 0 || ops.sea_lane_metrics(theater, self, a, lane.id).3 > 0;
+                let ok_b = convoys_b == 0 || ops.sea_lane_metrics(theater, self, b, lane.id).3 > 0;
+                ok_a && ok_b
+            })
             .is_some()
     }
 
@@ -367,14 +423,61 @@ impl DiplomaticCampaign {
         if !self.can_enter(actor, target) {
             return Err("Cannot enter neutral territory (ally or declare war first)".into());
         }
-        let route = theater
-            .route(
+        let route = if self.maritime.is_none() {
+            theater
+                .route(
+                    u.at,
+                    target,
+                    |p| p == u.at || self.can_enter(actor, p),
+                    |p| self.can_enter(actor, p),
+                )
+                .ok_or("No legal route (blocked by neutral territory)")?
+        } else {
+            let ops = self.preview_maritime_ops(theater);
+            let convoys = self.maritime_country(actor).map_or(0, |c| c.convoys);
+            match theater.route_with_edges(
                 u.at,
                 target,
+                true,
                 |p| p == u.at || self.can_enter(actor, p),
                 |p| self.can_enter(actor, p),
-            )
-            .ok_or("No legal route (blocked by neutral territory)")?;
+                |from, to| {
+                    let Some(lane) = theater.sea_lane_between(from, to) else {
+                        return true;
+                    };
+                    if convoys == 0 {
+                        return false;
+                    }
+                    let friendly_embark = self
+                        .controller(from)
+                        .is_some_and(|holder| self.are_allied(actor, holder));
+                    friendly_embark && ops.sea_lane_metrics(theater, self, actor, lane.id).3 > 0
+                },
+            ) {
+                Some(r) => r,
+                None => {
+                    // Provide an actionable reason when sea transit is what failed.
+                    let theoretical = theater.route_with_edges(
+                        u.at,
+                        target,
+                        true,
+                        |p| p == u.at || self.can_enter(actor, p),
+                        |p| self.can_enter(actor, p),
+                        |_, _| true,
+                    );
+                    if theoretical.is_some() {
+                        if convoys == 0 {
+                            return Err("No convoys available for sea crossing".into());
+                        }
+                        return Err(
+                            "Sea crossing blocked (lane cut by interdiction or hostile coast)"
+                                .into(),
+                        );
+                    }
+                    return Err("No legal route (blocked by neutral territory)".into());
+                }
+            }
+        };
         let mut duration = theater.hours(&route);
         if u.path.first() == route.get(1) {
             duration = duration - theater.hours(&route[..2]) + u.remaining;
@@ -431,6 +534,7 @@ impl DiplomaticCampaign {
                 }
                 if u.path.first() != route.get(1) {
                     u.remaining = theater.hours(&route[..2]);
+                    u.sea_transit = theater.sea_lane_between(u.at, route[1]).map(|l| l.id);
                 }
                 u.path = route[1..].to_vec();
                 self.countries.get_mut(&actor).unwrap().changes += 1;
@@ -525,6 +629,16 @@ impl DiplomaticCampaign {
                 self.accept_peace(theater, actor, proposal)?
             }
             DiplomacyAction::RejectPeace { proposal } => self.reject_peace(actor, proposal)?,
+            DiplomacyAction::AssignEscorts { lane, count } => {
+                self.assign_escorts(theater, actor, lane, count)?
+            }
+            DiplomacyAction::AssignRaiders { lane, count } => {
+                self.assign_raiders(theater, actor, lane, count)?
+            }
+            DiplomacyAction::AssignAirMission { zone, kind, wings } => {
+                self.assign_air_mission(theater, actor, zone, kind, wings)?
+            }
+            DiplomacyAction::BuildConvoys => self.build_convoys(theater, actor)?,
         }
         self.orders.push(RecordedAction {
             hour: self.hour,
@@ -1323,5 +1437,149 @@ impl DiplomaticCampaign {
             self.truces.push(Truce { a: x, b: y, until });
             self.truces.sort_by_key(|t| (t.a, t.b));
         }
+    }
+
+    fn assign_escorts(
+        &mut self,
+        theater: &Theater,
+        actor: CountryId,
+        lane: SeaLaneId,
+        count: u32,
+    ) -> Result<(), String> {
+        let Some(m) = &mut self.maritime else {
+            return Err("Maritime operations are not active in this scenario".into());
+        };
+        if theater.sea_lane(lane).is_none() {
+            return Err("Unknown sea lane".into());
+        }
+        let mc = m.countries.get_mut(&actor).ok_or("Unknown country")?;
+        let other_used: u32 = mc
+            .escort_orders
+            .iter()
+            .filter(|&(&l, _)| l != lane)
+            .map(|(_, &c)| c)
+            .sum();
+        if other_used + count > mc.escorts {
+            return Err(format!("Only {} naval escorts available", mc.escorts));
+        }
+        if count == 0 {
+            mc.escort_orders.remove(&lane);
+        } else {
+            mc.escort_orders.insert(lane, count);
+        }
+        Ok(())
+    }
+
+    fn assign_raiders(
+        &mut self,
+        theater: &Theater,
+        actor: CountryId,
+        lane: SeaLaneId,
+        count: u32,
+    ) -> Result<(), String> {
+        let Some(m) = &mut self.maritime else {
+            return Err("Maritime operations are not active in this scenario".into());
+        };
+        if theater.sea_lane(lane).is_none() {
+            return Err("Unknown sea lane".into());
+        }
+        let mc = m.countries.get_mut(&actor).ok_or("Unknown country")?;
+        let other_used: u32 = mc
+            .raider_orders
+            .iter()
+            .filter(|&(&l, _)| l != lane)
+            .map(|(_, &c)| c)
+            .sum();
+        if other_used + count > mc.raiders {
+            return Err(format!("Only {} naval raiders available", mc.raiders));
+        }
+        if count == 0 {
+            mc.raider_orders.remove(&lane);
+        } else {
+            mc.raider_orders.insert(lane, count);
+        }
+        Ok(())
+    }
+
+    fn assign_air_mission(
+        &mut self,
+        theater: &Theater,
+        actor: CountryId,
+        zone: AirZone,
+        kind: AirMissionKind,
+        wings: u32,
+    ) -> Result<(), String> {
+        let Some(m) = &mut self.maritime else {
+            return Err("Air operations are not active in this scenario".into());
+        };
+        match zone {
+            AirZone::Province(p) => {
+                if theater.province(p).is_none() {
+                    return Err("Unknown air target province".into());
+                }
+            }
+            AirZone::SeaLane(l) => {
+                if theater.sea_lane(l).is_none() {
+                    return Err("Unknown air target sea lane".into());
+                }
+                if kind == AirMissionKind::CloseAirSupport {
+                    return Err("Close Air Support must target a province".into());
+                }
+            }
+        }
+        let mc = m.countries.get_mut(&actor).ok_or("Unknown country")?;
+        let other_used: u32 = mc
+            .air_missions
+            .iter()
+            .filter(|&(&z, _)| z != zone)
+            .map(|(_, o)| o.wings)
+            .sum();
+        if other_used + wings > mc.air_wings {
+            return Err(format!("Only {} air wings available", mc.air_wings));
+        }
+        if wings == 0 {
+            mc.air_missions.remove(&zone);
+        } else {
+            mc.air_missions
+                .insert(zone, AirMissionOrder { kind, wings });
+        }
+        Ok(())
+    }
+
+    fn build_convoys(&mut self, theater: &Theater, actor: CountryId) -> Result<(), String> {
+        if self.maritime.is_none() {
+            return Err("Maritime operations are not active in this scenario".into());
+        }
+        let holds_port_or_depot = self.controller(self.depot(actor)) == Some(actor)
+            || theater
+                .ports()
+                .iter()
+                .any(|&p| self.controller(p) == Some(actor));
+        if !holds_port_or_depot {
+            return Err("Requires a controlled port or depot to build convoys".into());
+        }
+        let state = self.countries.get(&actor).ok_or("Unknown country")?;
+        if state.industry.steel < CONVOY_BUILD_STEEL {
+            return Err(format!("Requires {CONVOY_BUILD_STEEL} steel"));
+        }
+        if state.political < CONVOY_BUILD_PC {
+            return Err(format!("Requires {CONVOY_BUILD_PC} political capital"));
+        }
+        let state = self.countries.get_mut(&actor).unwrap();
+        state.industry.steel -= CONVOY_BUILD_STEEL;
+        state.political -= CONVOY_BUILD_PC;
+        self.maritime
+            .as_mut()
+            .unwrap()
+            .countries
+            .get_mut(&actor)
+            .unwrap()
+            .convoys += CONVOY_BUILD_COUNT;
+        self.messages.push(format!(
+            "H{} · {} commissioned +{CONVOY_BUILD_COUNT} convoys",
+            self.hour,
+            Self::country_name(theater, actor)
+        ));
+        Ok(())
     }
 }

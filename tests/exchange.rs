@@ -484,3 +484,229 @@ fn diplomacy_occupation_and_peace_exchange() {
         "accepted edited v5 legal ownership"
     );
 }
+
+fn step_maritime(
+    theater: &frontier::diplomacy::Theater,
+    game: &mut frontier::diplomacy::DiplomaticCampaign,
+) {
+    use frontier::diplomacy::{
+        AirMissionKind, AirZone, CountryId, DiplomacyAction::*, PolicyKind, SeaLaneId,
+        TerritoryTerm, UnitId,
+    };
+    const ALDER: CountryId = CountryId(1);
+    const CORVA: CountryId = CountryId(3);
+    const RED_SHORE: ProvinceId = ProvinceId(340);
+    const LANE_SOUTH: SeaLaneId = SeaLaneId(3);
+
+    match game.hour {
+        0 => {
+            game.apply(
+                theater,
+                ALDER,
+                Move {
+                    unit: UnitId(10),
+                    target: RED_SHORE,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                Move {
+                    unit: UnitId(11),
+                    target: RED_SHORE,
+                },
+            )
+            .unwrap();
+        }
+        18 => {
+            game.apply(
+                theater,
+                CORVA,
+                AssignRaiders {
+                    lane: LANE_SOUTH,
+                    count: 1,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                CORVA,
+                AssignAirMission {
+                    zone: AirZone::SeaLane(LANE_SOUTH),
+                    kind: AirMissionKind::Interdiction,
+                    wings: 1,
+                },
+            )
+            .unwrap();
+        }
+        22 => {
+            game.apply(theater, ALDER, EnactPolicy(PolicyKind::RequisitionSupplies))
+                .unwrap();
+            game.apply(theater, ALDER, BuildConvoys).unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                AssignEscorts {
+                    lane: LANE_SOUTH,
+                    count: 2,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                AssignAirMission {
+                    zone: AirZone::SeaLane(LANE_SOUTH),
+                    kind: AirMissionKind::AirSuperiority,
+                    wings: 1,
+                },
+            )
+            .unwrap();
+        }
+        24 => {
+            game.apply(
+                theater,
+                CORVA,
+                AssignRaiders {
+                    lane: LANE_SOUTH,
+                    count: 2,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                AssignAirMission {
+                    zone: AirZone::Province(RED_SHORE),
+                    kind: AirMissionKind::CloseAirSupport,
+                    wings: 1,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                CORVA,
+                Move {
+                    unit: UnitId(30),
+                    target: RED_SHORE,
+                },
+            )
+            .unwrap();
+        }
+        32 => {
+            if let Some(&war) = game.wars.keys().next() {
+                let terms = if game.controller(RED_SHORE) == Some(ALDER) {
+                    vec![TerritoryTerm::Transfer {
+                        province: RED_SHORE,
+                        to: ALDER,
+                    }]
+                } else {
+                    vec![TerritoryTerm::Return(RED_SHORE)]
+                };
+                game.apply(
+                    theater,
+                    ALDER,
+                    ProposePeace {
+                        war,
+                        to: CORVA,
+                        terms,
+                        truce_hours: 12,
+                    },
+                )
+                .unwrap();
+                let prop = game.peace_proposals[0].id;
+                game.apply(theater, CORVA, AcceptPeace { proposal: prop })
+                    .unwrap();
+            }
+        }
+        _ => {}
+    }
+    game.tick(theater);
+}
+
+#[test]
+fn maritime_convoy_and_landing_exchange() {
+    use frontier::diplomacy::{CountryId, DiplomaticCampaign, Theater};
+    const ALDER: CountryId = CountryId(1);
+    const CORVA: CountryId = CountryId(3);
+    const RED_SHORE: ProvinceId = ProvinceId(340);
+
+    let theater = Theater::skerry_strait().unwrap();
+    let mut game = DiplomaticCampaign::new(&theater, SEED, ALDER);
+    let label = "maritime-v6";
+    let dir = Path::new("target/exchange");
+    let save_path = dir.join(format!("{label}.json"));
+    let trace_path = dir.join(format!("{label}-trace.json"));
+
+    let mut states = vec![game.encode()];
+    for _ in 0..HOURS {
+        step_maritime(&theater, &mut game);
+        states.push(game.encode());
+    }
+    assert!(
+        !game.battles.is_empty(),
+        "maritime trace must include combat"
+    );
+    assert!(
+        game.wars.is_empty(),
+        "maritime trace must conclude via peace"
+    );
+
+    let (source, save) = match env::var("KESTREL_EXCHANGE") {
+        Ok(mode) if mode == "verify" => {
+            let (producer, recorded): (String, Vec<String>) =
+                serde_json::from_slice(&fs::read(trace_path).unwrap()).unwrap();
+            assert_eq!(producer, foreign_os());
+            assert_eq!(recorded.len(), states.len());
+            for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
+                assert_eq!(*local, foreign, "{label} replay differs at H{hour}");
+            }
+            (foreign_os(), fs::read_to_string(save_path).unwrap())
+        }
+        Ok(mode) if mode == "export" => {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&save_path, &states[SAVE_AT]).unwrap();
+            fs::write(trace_path, serde_json::to_vec(&(OS, &states)).unwrap()).unwrap();
+            (OS, fs::read_to_string(save_path).unwrap())
+        }
+        Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
+        other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
+    };
+    assert_eq!(save, states[SAVE_AT], "{label} H26 save mismatch");
+    let mut saved = DiplomaticCampaign::load(&theater, &save).expect("H26 v6 save rejected");
+    assert_eq!(saved.version, 6);
+    assert_eq!(saved.owner(RED_SHORE), CORVA);
+    let mc = saved.maritime_country(ALDER).unwrap();
+    assert!(mc.delivery_lost > 0);
+    assert!(mc.convoys_lost > 0);
+    assert!(mc.escort_cost_stock > 0);
+    assert!(mc.interceptions > 0);
+
+    let mut resumed = saved.clone();
+    for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
+        if hour > SAVE_AT {
+            step_maritime(&theater, &mut resumed);
+        }
+        assert_eq!(
+            &resumed.encode(),
+            expected,
+            "{label} reload differs at H{hour}"
+        );
+    }
+    println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
+
+    // Tampered maritime convoy or escort accounting at H26 must be rejected.
+    saved
+        .maritime
+        .as_mut()
+        .unwrap()
+        .countries
+        .get_mut(&ALDER)
+        .unwrap()
+        .escort_cost_stock = 0;
+    assert!(
+        DiplomaticCampaign::load(&theater, &saved.encode()).is_none(),
+        "accepted edited v6 escort cost"
+    );
+}

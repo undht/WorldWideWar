@@ -2,14 +2,16 @@
 //! Uses only public map, economy, diplomatic and formation state, and submits
 //! the exact same `DiplomacyAction`s available to a human player.
 use super::{
-    ALLIANCE_COST, CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, END,
-    PolicyKind, REQUISITION_COST, TerritoryTerm, Theater, TradeGood, WAR_ECONOMY_COST,
+    ALLIANCE_COST, AirMissionKind, AirMissionOrder, AirZone, CONVOY_BUILD_PC, CONVOY_BUILD_STEEL,
+    CountryId, DEFAULT_TRUCE_HOURS, DiplomacyAction, DiplomaticCampaign, END, PolicyKind,
+    REQUISITION_COST, SeaLaneId, TerritoryTerm, Theater, TradeGood, WAR_ECONOMY_COST,
 };
 use crate::{
     industry::{IndustryOrder, Product},
     staff::Technology,
     world::ProvinceId,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Produce a deterministic sequence of legal commands for `actor` at the
 /// current hour using only public state (independent of unit vector order).
@@ -193,6 +195,7 @@ pub fn decide(
     // 6. Proactive alliance when at war alone and a neutral neighbor exists.
     let at_war_now = simulated.wars.values().any(|w| w.contains(actor));
     if at_war_now
+        && simulated.hour.is_multiple_of(12)
         && simulated.alliance_of(actor).is_none()
         && simulated.country_state(actor).unwrap().political >= ALLIANCE_COST
         && !simulated
@@ -263,7 +266,13 @@ pub fn decide(
         }
     }
 
-    // 8. Military orders (relief first, then recapturing own territory, then
+    // 8. Maritime and air operations (escorts, raiders, air missions, convoys)
+    // using only visible public map, lane, and unit state.
+    if simulated.maritime.is_some() {
+        plan_maritime(theater, &mut simulated, actor, at_war_now, &mut actions);
+    }
+
+    // 9. Military orders (relief first, then recapturing own territory, then
     // pressing enemy border provinces). Only operates when at war.
     if at_war_now {
         plan_military(theater, &mut simulated, actor, &mut actions);
@@ -311,6 +320,314 @@ fn evaluate_peace(
     my_depot_lost
         || my_side_strength < enemy_strength
         || (my_lost_provinces >= 2 && my_side_strength <= enemy_strength + 10)
+}
+
+fn plan_maritime(
+    theater: &Theater,
+    game: &mut DiplomaticCampaign,
+    actor: CountryId,
+    at_war_now: bool,
+    actions: &mut Vec<DiplomacyAction>,
+) {
+    let Some(mc) = game.maritime_country(actor).cloned() else {
+        return;
+    };
+    let cs = game.country_state(actor).unwrap().clone();
+
+    // 1. Rebuild merchant convoys if pool runs low.
+    if mc.convoys < 6 && cs.industry.steel >= CONVOY_BUILD_STEEL && cs.political >= CONVOY_BUILD_PC
+    {
+        let act = DiplomacyAction::BuildConvoys;
+        if game.apply(theater, actor, act.clone()).is_ok() {
+            actions.push(act);
+        }
+    }
+
+    // 2. Identify own active supply sea lanes and enemy sea supply lanes from
+    // strictly visible supply paths, unit positions and coastal control.
+    let mut my_sea_lanes: BTreeSet<SeaLaneId> = BTreeSet::new();
+    let mut enemy_sea_lanes: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    let mut cas_targets: BTreeMap<ProvinceId, u32> = BTreeMap::new();
+
+    for u in &game.units {
+        if u.strength == 0 {
+            continue;
+        }
+        if game.are_allied(actor, u.owner) {
+            for p in u.supply.path.windows(2) {
+                if let Some(lane) = theater.sea_lane_between(p[0], p[1]) {
+                    my_sea_lanes.insert(lane.id);
+                }
+            }
+            if let Some(lane_id) = u.sea_transit {
+                my_sea_lanes.insert(lane_id);
+            }
+            if u.owner == actor {
+                if let Some(&next) = u.path.first()
+                    && let Some(lane) = theater.sea_lane_between(u.at, next)
+                {
+                    my_sea_lanes.insert(lane.id);
+                }
+                if let Some(&dest) = u.path.last()
+                    && !game
+                        .controller(dest)
+                        .is_some_and(|h| game.are_allied(actor, h))
+                {
+                    *cas_targets.entry(dest).or_insert(0) += 2;
+                }
+                // Defending province where enemy is also present.
+                if game
+                    .units
+                    .iter()
+                    .any(|o| o.strength > 0 && o.at == u.at && game.at_war(actor, o.owner))
+                {
+                    *cas_targets.entry(u.at).or_insert(0) += 3;
+                }
+            }
+        } else if game.at_war(actor, u.owner) {
+            for p in u.supply.path.windows(2) {
+                if let Some(lane) = theater.sea_lane_between(p[0], p[1]) {
+                    *enemy_sea_lanes.entry(lane.id).or_insert(0) += 3;
+                }
+            }
+            if let Some(lane_id) = u.sea_transit {
+                *enemy_sea_lanes.entry(lane_id).or_insert(0) += 3;
+            }
+            // Also detect enemy beachheads whose land route to depot is broken
+            // and whose coastal endpoint connects across a sea lane.
+            let enemy_depot = game.depot(u.owner);
+            let land_connected = theater
+                .route(enemy_depot, u.at, |_| true, |_| true)
+                .is_some();
+            if !land_connected {
+                for lane in theater.sea_lanes() {
+                    let [a, b] = lane.endpoints;
+                    let touches_unit = a == u.at || b == u.at;
+                    let both_enemy = game
+                        .controller(a)
+                        .is_some_and(|h| game.are_allied(u.owner, h))
+                        && game
+                            .controller(b)
+                            .is_some_and(|h| game.are_allied(u.owner, h));
+                    if touches_unit || both_enemy {
+                        *enemy_sea_lanes.entry(lane.id).or_insert(0) += 2;
+                    }
+                }
+            }
+        }
+    }
+
+    // Check visible enemy naval/air orders threatening our sea lanes.
+    let mut threat_on_lane: BTreeMap<SeaLaneId, (u32, u32)> = BTreeMap::new(); // (raider_pressure, air_pressure)
+    if let Some(m) = &game.maritime {
+        for (&other, omc) in &m.countries {
+            if !game.at_war(actor, other) {
+                continue;
+            }
+            for (&lane_id, &count) in &omc.raider_orders {
+                threat_on_lane.entry(lane_id).or_default().0 += count * 3;
+            }
+            for (&zone, &order) in &omc.air_missions {
+                if let AirZone::SeaLane(lane_id) = zone
+                    && order.kind == AirMissionKind::Interdiction
+                {
+                    threat_on_lane.entry(lane_id).or_default().1 += order.wings * 3;
+                }
+            }
+        }
+    }
+
+    let can_afford_ops = cs.stock >= 100 && game.controller(game.depot(actor)) == Some(actor);
+
+    // 3. Desired naval escort allocation.
+    let mut desired_escorts: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    if at_war_now && can_afford_ops {
+        let mut left = mc.escorts;
+        for &lane_id in &my_sea_lanes {
+            if left == 0 {
+                break;
+            }
+            let (raider_p, air_p) = threat_on_lane.get(&lane_id).copied().unwrap_or((0, 0));
+            let total_p = raider_p + air_p;
+            if total_p > 0 {
+                let want = total_p.div_ceil(2).min(left);
+                desired_escorts.insert(lane_id, want);
+                left -= want;
+            }
+        }
+    }
+
+    // 4. Desired naval raider allocation against enemy sea supply lanes.
+    let mut desired_raiders: BTreeMap<SeaLaneId, u32> = BTreeMap::new();
+    if at_war_now && can_afford_ops && !enemy_sea_lanes.is_empty() {
+        let mut ranked: Vec<(u32, SeaLaneId)> = enemy_sea_lanes
+            .iter()
+            .map(|(&l, &score)| (score, l))
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut left = mc.raiders;
+        for (_, lane_id) in ranked {
+            if left == 0 {
+                break;
+            }
+            let want = left.min(2);
+            desired_raiders.insert(lane_id, want);
+            left -= want;
+        }
+    }
+
+    // 5. Desired air wing allocation: air cover over threatened own lanes,
+    // interdiction over enemy supply lanes, then CAS over active front.
+    let mut desired_air: BTreeMap<AirZone, AirMissionOrder> = BTreeMap::new();
+    if at_war_now && can_afford_ops {
+        let mut left = mc.air_wings;
+        for &lane_id in &my_sea_lanes {
+            if left == 0 {
+                break;
+            }
+            let (_, air_p) = threat_on_lane.get(&lane_id).copied().unwrap_or((0, 0));
+            if air_p > 0 {
+                let want = air_p.div_ceil(2).min(left).min(2);
+                desired_air.insert(
+                    AirZone::SeaLane(lane_id),
+                    AirMissionOrder {
+                        kind: AirMissionKind::AirSuperiority,
+                        wings: want,
+                    },
+                );
+                left -= want;
+            }
+        }
+        if left > 0 && !enemy_sea_lanes.is_empty() {
+            let mut ranked: Vec<(u32, SeaLaneId)> = enemy_sea_lanes
+                .iter()
+                .map(|(&l, &score)| (score, l))
+                .collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, lane_id) in ranked {
+                if left == 0 {
+                    break;
+                }
+                let zone = AirZone::SeaLane(lane_id);
+                if desired_air.contains_key(&zone) {
+                    continue;
+                }
+                let want = left.min(1);
+                desired_air.insert(
+                    zone,
+                    AirMissionOrder {
+                        kind: AirMissionKind::Interdiction,
+                        wings: want,
+                    },
+                );
+                left -= want;
+            }
+        }
+        if left > 0 && !cas_targets.is_empty() {
+            let mut ranked: Vec<(u32, ProvinceId)> =
+                cas_targets.iter().map(|(&p, &s)| (s, p)).collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, prov) in ranked {
+                if left == 0 {
+                    break;
+                }
+                let want = left.min(2);
+                desired_air.insert(
+                    AirZone::Province(prov),
+                    AirMissionOrder {
+                        kind: AirMissionKind::CloseAirSupport,
+                        wings: want,
+                    },
+                );
+                left -= want;
+            }
+        }
+    }
+
+    // Apply diffs: clear removed orders first so asset caps are never transiently exceeded.
+    let mut escort_lanes: BTreeSet<SeaLaneId> = mc.escort_orders.keys().copied().collect();
+    escort_lanes.extend(desired_escorts.keys().copied());
+    for lane in escort_lanes.iter().copied() {
+        let cur = mc.escort_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_escorts.get(&lane).copied().unwrap_or(0);
+        if want < cur {
+            let act = DiplomacyAction::AssignEscorts { lane, count: want };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
+    for lane in escort_lanes {
+        let cur = mc.escort_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_escorts.get(&lane).copied().unwrap_or(0);
+        if want > cur {
+            let act = DiplomacyAction::AssignEscorts { lane, count: want };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
+
+    let mut raider_lanes: BTreeSet<SeaLaneId> = mc.raider_orders.keys().copied().collect();
+    raider_lanes.extend(desired_raiders.keys().copied());
+    for lane in raider_lanes.iter().copied() {
+        let cur = mc.raider_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_raiders.get(&lane).copied().unwrap_or(0);
+        if want < cur {
+            let act = DiplomacyAction::AssignRaiders { lane, count: want };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
+    for lane in raider_lanes {
+        let cur = mc.raider_orders.get(&lane).copied().unwrap_or(0);
+        let want = desired_raiders.get(&lane).copied().unwrap_or(0);
+        if want > cur {
+            let act = DiplomacyAction::AssignRaiders { lane, count: want };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
+
+    let mut air_zones: BTreeSet<AirZone> = mc.air_missions.keys().copied().collect();
+    air_zones.extend(desired_air.keys().copied());
+    for zone in air_zones.iter().copied() {
+        let cur = mc.air_missions.get(&zone).copied();
+        let want = desired_air.get(&zone).copied();
+        let cur_wings = cur.map_or(0, |o| o.wings);
+        let want_wings = want.map_or(0, |o| o.wings);
+        if want_wings < cur_wings {
+            let kind = want
+                .or(cur)
+                .map_or(AirMissionKind::AirSuperiority, |o| o.kind);
+            let act = DiplomacyAction::AssignAirMission {
+                zone,
+                kind,
+                wings: want_wings,
+            };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
+    for zone in air_zones {
+        let cur = mc.air_missions.get(&zone).copied();
+        let want = desired_air.get(&zone).copied();
+        if cur != want
+            && let Some(order) = want
+        {
+            let act = DiplomacyAction::AssignAirMission {
+                zone,
+                kind: order.kind,
+                wings: order.wings,
+            };
+            if game.apply(theater, actor, act.clone()).is_ok() {
+                actions.push(act);
+            }
+        }
+    }
 }
 
 fn plan_military(

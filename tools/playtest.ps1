@@ -237,7 +237,32 @@ function Test-Map {
     }
     Save-View 'three-valleys-war'
     Write-Host 'Three Valleys passed. Alliance, AI response, war declaration and v5 reload verified.'
-    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72 and Three Valleys.'
+
+    Invoke-Click 1186 684 # Skerry Strait (v6 maritime & air campaign)
+    $save = Join-Path $outDir 'www-skerry-strait-v6.json'
+    $sk = Read-Campaign
+    if ($sk.version -ne 6 -or $sk.scenario -cne 'Skerry Strait' -or $sk.hour -ne 0) {
+        throw 'Wrong Skerry Strait v6 start'
+    }
+    Save-View 'skerry-strait-start'
+    Invoke-Click 1021 684 # Air & Naval [N]
+    Invoke-Click 305 153 # +3 Convoys
+    Invoke-Click 502 440 # Assign 1 naval escort on Lane 3 (Southern Passage)
+    Save-View 'skerry-strait-air-naval'
+    Invoke-Click 1106 78 # Close Air & Naval
+    $skOrd = Read-Campaign
+    if ($skOrd.maritime.countries.'1'.convoys -ne 15 -or $skOrd.maritime.countries.'1'.escort_orders.'3' -ne 1) {
+        throw 'Skerry Strait maritime orders failed'
+    }
+    $v6Snapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35 # Restart
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $v6Snapshot) {
+        throw 'Skerry Strait v6 reload changed the campaign'
+    }
+    Write-Host 'Skerry Strait passed. Convoys, escorts, Air & Naval modal and v6 reload verified.'
+    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72, Three Valleys and Skerry Strait.'
 }
 
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)

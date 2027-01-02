@@ -1,0 +1,101 @@
+{
+  "name": "Skerry Strait",
+  "countries": [
+    {
+      "id": 1,
+      "code": "A",
+      "name": "Alder",
+      "fill": 10074021,
+      "marker": 1531481,
+      "accent": 9755338,
+      "depot": 100,
+      "factories": 4,
+      "starting_stock": 660,
+      "starting_political": 12,
+      "starting_convoys": 12,
+      "starting_escorts": 4,
+      "starting_raiders": 3,
+      "starting_air_wings": 3
+    },
+    {
+      "id": 2,
+      "code": "B",
+      "name": "Barrow",
+      "fill": 9940176,
+      "marker": 2508650,
+      "accent": 10145779,
+      "depot": 200,
+      "factories": 4,
+      "starting_stock": 660,
+      "starting_political": 12,
+      "starting_convoys": 10,
+      "starting_escorts": 3,
+      "starting_raiders": 2,
+      "starting_air_wings": 2
+    },
+    {
+      "id": 3,
+      "code": "C",
+      "name": "Corva",
+      "fill": 14066314,
+      "marker": 9518898,
+      "accent": 16755857,
+      "depot": 300,
+      "factories": 4,
+      "starting_stock": 660,
+      "starting_political": 12,
+      "starting_convoys": 12,
+      "starting_escorts": 3,
+      "starting_raiders": 3,
+      "starting_air_wings": 3
+    }
+  ],
+  "provinces": [
+    {"id": 100, "name": "Wren Depot",     "center": [0, 4],  "terrain": "plains", "owner": 1, "controller": 1},
+    {"id": 110, "name": "North Quay",     "center": [3, 1],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 120, "name": "West Harbor",    "center": [3, 4],  "terrain": "urban",  "owner": 1, "controller": 1},
+    {"id": 130, "name": "Pine Reach",     "center": [1, 7],  "terrain": "forest", "owner": 1, "controller": 1},
+    {"id": 140, "name": "Alder Cove",     "center": [4, 7],  "terrain": "plains", "owner": 1, "controller": 1},
+
+    {"id": 200, "name": "Barrow Depot",   "center": [6, 8],  "terrain": "plains", "owner": 2, "controller": 2},
+    {"id": 210, "name": "South Quay",     "center": [6, 6],  "terrain": "urban",  "owner": 2, "controller": 2},
+    {"id": 220, "name": "Moor End",       "center": [9, 8],  "terrain": "forest", "owner": 2, "controller": 2},
+    {"id": 230, "name": "Salt Point",     "center": [9, 6],  "terrain": "hills",  "owner": 2, "controller": 2},
+
+    {"id": 300, "name": "Ironhold Depot", "center": [12, 3], "terrain": "hills",  "owner": 3, "controller": 3},
+    {"id": 310, "name": "Cliffhaven",     "center": [9, 1],  "terrain": "hills",  "owner": 3, "controller": 3},
+    {"id": 320, "name": "Skerry Port",    "center": [9, 3],  "terrain": "urban",  "owner": 3, "controller": 3},
+    {"id": 330, "name": "East Downs",     "center": [12, 5], "terrain": "plains", "owner": 3, "controller": 3},
+    {"id": 340, "name": "Red Shore",      "center": [10, 5], "terrain": "plains", "owner": 3, "controller": 3}
+  ],
+  "links": [
+    [100, 110], [100, 120], [100, 130], [110, 120], [120, 130], [120, 140], [130, 140],
+    [200, 210], [200, 220], [210, 230], [220, 230],
+    [140, 210],
+    [300, 310], [300, 320], [300, 330], [310, 320], [320, 340], [330, 340]
+  ],
+  "rails": [
+    [100, 120],
+    [200, 210],
+    [300, 320]
+  ],
+  "ports": [110, 120, 140, 210, 230, 310, 320],
+  "sea_lanes": [
+    {"id": 1, "name": "North Channel",    "endpoints": [110, 310], "hours": 3, "capacity": 8},
+    {"id": 2, "name": "Central Strait",   "endpoints": [120, 320], "hours": 2, "capacity": 10},
+    {"id": 3, "name": "Southern Passage", "endpoints": [120, 340], "hours": 3, "capacity": 8},
+    {"id": 4, "name": "Barrow Crossing",  "endpoints": [230, 340], "hours": 2, "capacity": 8},
+    {"id": 5, "name": "Coastal Run",      "endpoints": [120, 210], "hours": 2, "capacity": 8}
+  ],
+  "initial_wars": [
+    [1, 3]
+  ],
+  "units": [
+    {"id": 10, "owner": 1, "code": "A1", "name": "1st Marines",  "at": 120},
+    {"id": 11, "owner": 1, "code": "A2", "name": "2nd Rifles",   "at": 110},
+    {"id": 20, "owner": 2, "code": "B1", "name": "1st Wardens",  "at": 210},
+    {"id": 21, "owner": 2, "code": "B2", "name": "2nd Rangers",  "at": 230},
+    {"id": 30, "owner": 3, "code": "C1", "name": "1st Coastal",  "at": 320},
+    {"id": 31, "owner": 3, "code": "C2", "name": "2nd Garrison", "at": 310}
+  ]
+}

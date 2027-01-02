@@ -2,6 +2,7 @@ mod diplomacy_panel;
 mod geometry;
 mod industry;
 mod map;
+mod maritime_panel;
 mod operations;
 mod panel;
 mod profiling;
@@ -367,25 +368,47 @@ fn campaign_frame(
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Mode {
+    Kestrel,
+    ThreeValleys,
+    SkerryStrait,
+}
+
 pub async fn run() {
     let w = World::kestrel().expect("validated scenario");
     let a = Atlas::new(&w);
     let region = World::regional().expect("validated regional map");
     let regional_atlas = Atlas::new(&region);
-    let theater = Theater::three_valleys().expect("validated three-country scenario");
-    let theater_sites: Vec<_> = theater
+    let three_valleys = Theater::three_valleys().expect("validated three-country scenario");
+    let tv_sites: Vec<_> = three_valleys
         .provinces()
         .iter()
         .map(|p| (p.id, p.center))
         .collect();
-    let theater_atlas = Atlas::from_sites(&theater_sites);
+    let tv_atlas = Atlas::from_sites(&tv_sites);
+    let skerry = Theater::skerry_strait().expect("validated maritime scenario");
+    let skerry_sites: Vec<_> = skerry
+        .provinces()
+        .iter()
+        .map(|p| (p.id, p.center))
+        .collect();
+    let skerry_atlas = Atlas::from_sites(&skerry_sites);
+
     let mut campaigns = [Desk::new(&w), Desk::new(&region)];
-    let mut diplo_desk = theater_ui::TheaterDesk::new(&theater);
+    let mut tv_desk = theater_ui::TheaterDesk::new(&three_valleys, "www-three-valleys-v5.json");
+    let mut skerry_desk = theater_ui::TheaterDesk::new(&skerry, "www-skerry-strait-v6.json");
     let mut active = usize::from(super::flag("--region"));
-    let mut in_diplomacy = super::flag("--diplomacy") || super::flag("--three-valleys");
+    let mut mode = if super::flag("--maritime") || super::flag("--skerry") {
+        Mode::SkerryStrait
+    } else if super::flag("--diplomacy") || super::flag("--three-valleys") {
+        Mode::ThreeValleys
+    } else {
+        Mode::Kestrel
+    };
     let mut profile = super::flag("--profile-map").then(profiling::Profile::new);
     if profile.is_some() {
-        in_diplomacy = false;
+        mode = Mode::Kestrel;
         campaigns[active].speed = 2;
     }
     let fonts = Type::load();
@@ -399,75 +422,109 @@ pub async fn run() {
         let mouse = (Vec2::from(mouse_position()) - offset) / s;
         if screen != size {
             campaigns[active].cam.resize(VIEW);
-            diplo_desk.cam.resize(VIEW);
+            tv_desk.cam.resize(VIEW);
+            skerry_desk.cam.resize(VIEW);
             screen = size;
         }
         clear_background(color(INK));
         set_camera(&screen_camera(size, s));
 
-        if in_diplomacy {
-            if get_time() >= diplo_desk.notice {
-                diplo_desk.switch = None;
-            }
-            theater_ui::frame(
-                &theater,
-                &theater_atlas,
-                &mut diplo_desk,
-                &fonts,
-                &paper,
-                mouse,
-            );
-            if diplo_desk.exit_to_kestrel {
-                diplo_desk.exit_to_kestrel = false;
-                in_diplomacy = false;
-                campaigns[active].notify("Returned to Kestrel Crossing. Three Valleys is paused.");
-            }
-        } else {
-            let d = &mut campaigns[active];
-            let (world, atlas) = if active == 0 {
-                (&w, &a)
-            } else {
-                (&region, &regional_atlas)
-            };
-            if profile.is_some() && d.game.hour == END {
-                d.restart(world, d.game.player);
-                d.speed = 2;
-            }
-            if get_time() >= d.notice {
-                d.switch = None;
-            }
-            if let Some(session) = &mut lesson {
-                if session.draw(&w, &a, &fonts, &paper, mouse) {
-                    lesson = None;
-                    d.notify("Back to your campaign. Press Play to resume.");
+        match mode {
+            Mode::ThreeValleys => {
+                if get_time() >= tv_desk.notice {
+                    tv_desk.switch = None;
                 }
-            } else {
-                let open = d.menu == Menu::None
-                    && !d.summary
-                    && (is_key_pressed(KeyCode::F1)
-                        || (tutorial::TAB.contains(mouse)
-                            && is_mouse_button_pressed(MouseButton::Left)));
-                if open {
-                    d.speed = 0;
-                    d.drag = None;
-                    lesson = Some(tutorial::Lesson::new(&w));
-                }
-                campaign_frame(world, atlas, d, &fonts, &paper, mouse);
-                if d.enter_diplomacy {
-                    d.enter_diplomacy = false;
-                    d.speed = 0;
-                    in_diplomacy = true;
-                    diplo_desk.notify(
-                        "Three Valleys (3 countries). Open Diplomacy [D] to ally, trade or fight.",
+                theater_ui::frame(
+                    &three_valleys,
+                    &tv_atlas,
+                    &mut tv_desk,
+                    &fonts,
+                    &paper,
+                    mouse,
+                );
+                if tv_desk.exit_to_kestrel {
+                    tv_desk.exit_to_kestrel = false;
+                    mode = Mode::Kestrel;
+                    campaigns[active]
+                        .notify("Returned to Kestrel Crossing. Three Valleys is paused.");
+                } else if tv_desk.switch_theater {
+                    tv_desk.switch_theater = false;
+                    mode = Mode::SkerryStrait;
+                    skerry_desk.notify(
+                        "Skerry Strait (v6). Open Air & Naval [N] for escorts, raiders & CAS.",
                     );
-                } else if d.swap {
-                    d.swap = false;
-                    active = 1 - active;
-                    campaigns[active].notify(if active == 1 {
-                        "Regional campaign. The local campaign is paused."
-                    } else {
-                        "Local campaign. The regional campaign is paused."
-                    });
+                }
+            }
+            Mode::SkerryStrait => {
+                if get_time() >= skerry_desk.notice {
+                    skerry_desk.switch = None;
+                }
+                theater_ui::frame(
+                    &skerry,
+                    &skerry_atlas,
+                    &mut skerry_desk,
+                    &fonts,
+                    &paper,
+                    mouse,
+                );
+                if skerry_desk.exit_to_kestrel {
+                    skerry_desk.exit_to_kestrel = false;
+                    mode = Mode::Kestrel;
+                    campaigns[active]
+                        .notify("Returned to Kestrel Crossing. Skerry Strait is paused.");
+                } else if skerry_desk.switch_theater {
+                    skerry_desk.switch_theater = false;
+                    mode = Mode::ThreeValleys;
+                    tv_desk.notify("Three Valleys (v5). Skerry Strait is paused.");
+                }
+            }
+            Mode::Kestrel => {
+                let d = &mut campaigns[active];
+                let (world, atlas) = if active == 0 {
+                    (&w, &a)
+                } else {
+                    (&region, &regional_atlas)
+                };
+                if profile.is_some() && d.game.hour == END {
+                    d.restart(world, d.game.player);
+                    d.speed = 2;
+                }
+                if get_time() >= d.notice {
+                    d.switch = None;
+                }
+                if let Some(session) = &mut lesson {
+                    if session.draw(&w, &a, &fonts, &paper, mouse) {
+                        lesson = None;
+                        d.notify("Back to your campaign. Press Play to resume.");
+                    }
+                } else {
+                    let open = d.menu == Menu::None
+                        && !d.summary
+                        && (is_key_pressed(KeyCode::F1)
+                            || (tutorial::TAB.contains(mouse)
+                                && is_mouse_button_pressed(MouseButton::Left)));
+                    if open {
+                        d.speed = 0;
+                        d.drag = None;
+                        lesson = Some(tutorial::Lesson::new(&w));
+                    }
+                    campaign_frame(world, atlas, d, &fonts, &paper, mouse);
+                    if d.enter_diplomacy {
+                        d.enter_diplomacy = false;
+                        d.speed = 0;
+                        mode = Mode::ThreeValleys;
+                        tv_desk.notify(
+                            "Three Valleys (3 countries). Open Diplomacy [D] or switch to Skerry Strait.",
+                        );
+                    } else if d.swap {
+                        d.swap = false;
+                        active = 1 - active;
+                        campaigns[active].notify(if active == 1 {
+                            "Regional campaign. The local campaign is paused."
+                        } else {
+                            "Local campaign. The regional campaign is paused."
+                        });
+                    }
                 }
             }
         }

@@ -1,13 +1,15 @@
 //! Data-driven multi-country desktop view for v5 diplomacy campaigns
-//! (Three Valleys and any future N-country Theater).
+//! (Three Valleys) and v6 maritime/air campaigns (Skerry Strait).
 use super::diplomacy_panel;
+use super::maritime_panel;
 use super::*;
 use frontier::{
     diplomacy::{
-        CountryId, DiplomacyAction, DiplomaticCampaign, END, Theater, TradeGood, UnitId, ai,
+        AirMissionKind, AirZone, CountryId, DiplomacyAction, DiplomaticCampaign, END, Theater,
+        TradeGood, UnitId, ai,
     },
     industry::{IndustryOrder, Product},
-    network::Delivery,
+    network::{self, Delivery, Weather},
     staff::{Doctrine, Kit, Technology},
     world::{ProvinceId, Terrain},
 };
@@ -17,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) enum TheaterMenu {
     None,
     Diplomacy,
+    Maritime,
     Industry,
     Staff,
 }
@@ -34,6 +37,7 @@ pub(super) struct TheaterDesk {
     pub terrain: bool,
     pub supply: bool,
     pub exit_to_kestrel: bool,
+    pub switch_theater: bool,
     pub game: DiplomaticCampaign,
     pub cam: Camera,
     pub unit: UnitId,
@@ -55,10 +59,13 @@ pub(super) struct TheaterDesk {
     pub trade_want: TradeGood,
     pub trade_want_amt: u32,
     pub peace_transfers: BTreeSet<ProvinceId>,
+    // Interactive planner state for v6 Air & Naval UI.
+    pub air_zone: Option<AirZone>,
+    pub air_kind: AirMissionKind,
 }
 
 impl TheaterDesk {
-    pub(super) fn new(t: &Theater) -> Self {
+    pub(super) fn new(t: &Theater, save_file: &str) -> Self {
         let player = t.countries()[0].id;
         let partner = t.countries()[1].id;
         let unit = t
@@ -75,13 +82,19 @@ impl TheaterDesk {
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
             .unwrap_or_default()
-            .join("www-three-valleys-v5.json");
+            .join(save_file);
+        let note = if t.has_maritime() {
+            "Skerry Strait: open Air & Naval [N] for escorts, raiders & air wings, or Diplomacy [D]."
+        } else {
+            "Three Valleys: open Diplomacy [D] to ally, trade, fight and settle peace."
+        };
         Self {
             menu: TheaterMenu::None,
             diplo_tab: DiploTab::Relations,
             terrain: false,
             supply: false,
             exit_to_kestrel: false,
+            switch_theater: false,
             game: DiplomaticCampaign::new(t, 4, player),
             cam: Camera::new(VIEW),
             unit,
@@ -92,8 +105,7 @@ impl TheaterDesk {
             summary: false,
             history: 0,
             drag: None,
-            note: "Three Valleys: open Diplomacy [D] to ally, trade, fight and settle peace."
-                .into(),
+            note: note.into(),
             notice: 0.,
             switch: None,
             save,
@@ -103,6 +115,8 @@ impl TheaterDesk {
             trade_want: TradeGood::Steel,
             trade_want_amt: 1,
             peace_transfers: BTreeSet::new(),
+            air_zone: t.sea_lanes().first().map(|l| AirZone::SeaLane(l.id)),
+            air_kind: AirMissionKind::AirSuperiority,
         }
     }
 
@@ -271,6 +285,7 @@ pub(super) fn frame(
     draw_chrome(t, d, fonts, input, hovered, &supply, preview.as_ref());
     match menu {
         TheaterMenu::Diplomacy => diplomacy_panel::draw(t, d, fonts, mouse),
+        TheaterMenu::Maritime => maritime_panel::draw(t, d, fonts, mouse),
         TheaterMenu::Industry => draw_industry(t, d, fonts, mouse),
         TheaterMenu::Staff => draw_staff(t, d, fonts, mouse),
         TheaterMenu::None if modal => draw_summary(t, d, fonts, mouse),
@@ -510,6 +525,49 @@ fn draw_map(
         }
     }
 
+    // 4b. Sea lanes (dashed naval corridors with capacity & interdiction pills).
+    let mut sea_pills: Vec<(Vec2, String, u32)> = Vec::new();
+    for lane in t.sea_lanes() {
+        let p1 = pos(lane.endpoints[0]);
+        let p2 = pos(lane.endpoints[1]);
+        if !crosses_view(p1, p2) {
+            continue;
+        }
+        let snap = g.lane_status(t, g.player, lane.id);
+        let inner_col = if snap.effective_capacity == 0 {
+            0xff7a63
+        } else if snap.net_interdiction > 0 {
+            BRASS
+        } else if snap.escort_mitigation > 0 {
+            0x7ce6d2
+        } else {
+            0x68b8e3
+        };
+        let dist = p1.distance(p2);
+        let dir = (p2 - p1).normalize_or_zero();
+        let step = 20.;
+        let count = (dist / step) as i32;
+        for n in 0..=count {
+            let a_pt = p1 + dir * (n as f32 * step);
+            let b_pt = p1 + dir * ((n as f32 * step + 12.).min(dist));
+            line(a_pt, b_pt, 6.2, 0x112b3c);
+            line(a_pt, b_pt, 3.0, inner_col);
+        }
+        let label = if snap.effective_capacity == 0 {
+            format!("S{} CUT", lane.id.0)
+        } else if snap.net_interdiction > 0 {
+            format!(
+                "S{} {}/{} -{}",
+                lane.id.0, snap.effective_capacity, snap.weather_capacity, snap.net_interdiction
+            )
+        } else if snap.escort_mitigation > 0 {
+            format!("S{} {} ESC", lane.id.0, snap.effective_capacity)
+        } else {
+            format!("S{} {}", lane.id.0, snap.effective_capacity)
+        };
+        sea_pills.push((p1.lerp(p2, 0.5), label, inner_col));
+    }
+
     // 5. Supply route or march preview arrows.
     let draw_path = |ids: &[ProvinceId], col: u32, solid: bool| {
         for pair in ids.windows(2) {
@@ -536,7 +594,7 @@ fn draw_map(
         }
     }
 
-    // 6. Capacity badges, markers, labels and unit stacks.
+    // 6. Capacity badges, sea lane badges, markers, labels and unit stacks.
     let mut occupied = vec![LAYERS, LENS];
     for (p, cap) in caps {
         if !VIEW.contains(p) {
@@ -545,6 +603,17 @@ fn draw_map(
         occupied.push(Rect::new(p.x - 15., p.y - 10., 30., 20.));
         fill(Rect::new(p.x - 14., p.y - 9., 28., 18.), INK);
         center(&f.bold, &cap.to_string(), p.x, p.y + 4., 12, LIGHT);
+    }
+    for (p, label, tint) in sea_pills {
+        if !VIEW.contains(p) {
+            continue;
+        }
+        let w = measure_text(&label, Some(&f.bold), 12, 1.).width + 12.;
+        let r = Rect::new(p.x - w / 2., p.y - 10., w, 20.);
+        occupied.push(r);
+        fill(r, 0x112b3c);
+        outline(r, 1.4, tint);
+        center(&f.bold, &label, p.x, p.y + 4., 12, tint);
     }
 
     let mut badges = Vec::new();
@@ -559,10 +628,14 @@ fn draw_map(
             .and_then(|c| t.country(c))
             .map_or(0x805922, |c| c.marker);
         let is_depot = g.countries.values().any(|cs| cs.depot == id);
+        let is_port = t.is_port(id);
         let selected = id == d.target;
         if selected {
             draw_circle_lines(p.x, p.y, 16., 3., color(INK));
             draw_circle_lines(p.x, p.y, 13., 3., color(BRASS));
+        }
+        if is_port {
+            draw_circle_lines(p.x, p.y, 10.5, 2., color(0x68b8e3));
         }
         if is_depot {
             fill(Rect::new(p.x - 8., p.y - 8., 16., 16.), INK);
@@ -572,6 +645,17 @@ fn draw_map(
             draw_circle(p.x, p.y, 7., color(INK));
             draw_circle(p.x, p.y, 5., color(LIGHT));
             draw_circle(p.x, p.y, 3., color(marker_col));
+        }
+        if let Some(order) = g
+            .maritime_country(g.player)
+            .and_then(|mc| mc.air_missions.get(&AirZone::Province(id)))
+        {
+            let tag = format!("{} {}", order.kind.short(), order.wings);
+            let tw = measure_text(&tag, Some(&f.bold), 11, 1.).width + 8.;
+            let tr = Rect::new(p.x + 12., p.y - 10., tw, 17.);
+            fill(tr, 0x1a3a52);
+            outline(tr, 1.2, 0x98c9ed);
+            center(&f.bold, &tag, tr.x + tr.w / 2., tr.y + 12., 11, LIGHT);
         }
 
         let here: Vec<_> = g
@@ -773,7 +857,11 @@ fn draw_chrome(
     text(&f.serif, t.name(), 75., 34., 28, LIGHT);
     text(
         &f.bold,
-        "3-NATION   /   DIPLOMACY CAMPAIGN",
+        if t.has_maritime() {
+            "3-NATION   /   MARITIME & AIR"
+        } else {
+            "3-NATION   /   DIPLOMACY CAMPAIGN"
+        },
         76.,
         52.,
         11,
@@ -818,11 +906,12 @@ fn draw_chrome(
             d.history = 0;
         }
     }
+    let ver = d.game.version;
     if button(&f.bold, m, Rect::new(1045., 16., 64., 36.), "Save", false) {
         let msg = if std::fs::write(&d.save, d.game.encode()).is_ok() {
-            "Three Valleys v5 campaign saved."
+            format!("{} v{ver} campaign saved.", t.name())
         } else {
-            "Cannot write v5 save."
+            format!("Cannot write v{ver} save.")
         };
         d.notify(msg);
     }
@@ -833,9 +922,11 @@ fn draw_chrome(
         {
             Some(g) => {
                 d.replace(t, g);
-                d.notify("Three Valleys campaign restored and paused.");
+                d.notify(format!("{} campaign restored and paused.", t.name()));
             }
-            None => d.notify("No valid v5 save found. Current game unchanged."),
+            None => d.notify(format!(
+                "No valid v{ver} save found. Current game unchanged."
+            )),
         }
     }
     if button(
@@ -857,21 +948,28 @@ fn draw_chrome(
             .controller(id)
             .and_then(|c| t.country(c))
             .map_or("Contested", |c| c.name.as_str());
+        let port = if t.is_port(id) { " · Port" } else { "" };
         if g.controller(id) != Some(g.owner(id)) {
             format!(
-                "{}   /   {:?}   /   Owner {owner}   ·   OCCUPIED BY {ctrl}",
+                "{}   /   {:?}{port}   /   Owner {owner}   ·   OCCUPIED BY {ctrl}",
                 p.name, p.terrain
             )
         } else {
             format!(
-                "{}   /   {:?}   /   Owner {owner}   /   Control {ctrl}",
+                "{}   /   {:?}{port}   /   Owner {owner}   /   Control {ctrl}",
                 p.name, p.terrain
             )
         }
     } else if d.terrain {
         "Plains (Steel+Cloth)   /   Hills (Steel)   /   Forest (Cloth)   /   Urban".into()
     } else if d.supply {
-        "Supply traces own + allied territory   /   Own depot must be held".into()
+        if t.has_maritime() {
+            "Supply crosses allied land & open sea lanes   /   Escort [N] to counter raiders".into()
+        } else {
+            "Supply traces own + allied territory   /   Own depot must be held".into()
+        }
+    } else if t.has_maritime() {
+        "Dashed blue = Sea lane   /   Blue ring = Port   /   Red = Cut lane or War".into()
     } else {
         "Red border = War   /   Teal = Allies   /   Inset box = Occupied territory".into()
     };
@@ -896,6 +994,9 @@ fn draw_chrome(
         d.note.clone()
     } else if g.hour == END {
         "Campaign ended at H72. Open View summary or Diplomacy to review treaties.".into()
+    } else if t.has_maritime() {
+        let w = network::weather(g.hour, g.seed);
+        format!("Weather: {w:?} · Open Air & Naval [N] for escorts, raiders & CAS · Diplomacy [D].")
     } else if !g.wars.is_empty() {
         format!(
             "{} active war(s) · Open Diplomacy [D] -> Peace & Treaties to settle territory.",
@@ -912,7 +1013,11 @@ fn draw_chrome(
     text(&f.bold, &msg, 134., 677., msize, LIGHT);
     text(
         &f.body,
-        "Drag to pan   /   Wheel to zoom   /   Space play-pause   /   D diplomacy",
+        if t.has_maritime() {
+            "Drag to pan   /   Wheel zoom   /   Space play   /   D diplomacy   /   N air & naval"
+        } else {
+            "Drag to pan   /   Wheel to zoom   /   Space play-pause   /   D diplomacy"
+        },
         134.,
         701.,
         14,
@@ -966,18 +1071,55 @@ fn draw_chrome(
         d.menu = TheaterMenu::Diplomacy;
     }
 
-    // Peace shortcut button when at war (or View summary at H72).
-    if g.hour == END {
-        if button(
+    // Center-right contextual action: Air & Naval [N] in maritime campaigns, or Peace terms in v5.
+    if t.has_maritime() {
+        let nr = Rect::new(940., 658., 162., 52.);
+        let mc = g.maritime_country(player);
+        let weather = network::weather(g.hour, g.seed);
+        let cut_any = t
+            .sea_lanes()
+            .iter()
+            .any(|l| g.lane_status(t, player, l.id).effective_capacity == 0);
+        fill(nr, if nr.contains(m) { 0x496064 } else { 0x304346 });
+        outline(
+            nr,
+            1.8,
+            if cut_any || weather == Weather::Storm {
+                RED
+            } else {
+                0x68b8e3
+            },
+        );
+        center(&f.bold, "Air & Naval  [N]", 1021., 678., 15, LIGHT);
+        let sub = if let Some(mc) = mc {
+            format!(
+                "Cnv {} · Esc {}/{} · {:?}",
+                mc.convoys,
+                mc.assigned_escorts(),
+                mc.escorts,
+                weather
+            )
+        } else {
+            format!("{weather:?}")
+        };
+        center(
             &f.bold,
-            m,
-            Rect::new(1090., 666., 166., 38.),
-            "View summary",
-            true,
-        ) {
-            d.summary = true;
+            &sub,
+            1021.,
+            699.,
+            12,
+            if cut_any { RED } else { 0x98c9ed },
+        );
+        if d.menu == TheaterMenu::None
+            && !d.summary
+            && (is_key_pressed(KeyCode::N)
+                || (nr.contains(m) && is_mouse_button_pressed(MouseButton::Left)))
+        {
+            d.speed = 0;
+            d.menu = TheaterMenu::Maritime;
         }
-    } else if g.wars.values().any(|w| w.contains(player))
+    } else if g.hour < END
+        && g.wars.values().any(|w| w.contains(player))
         && button(
             &f.bold,
             m,
@@ -989,6 +1131,32 @@ fn draw_chrome(
         d.speed = 0;
         d.diplo_tab = DiploTab::Peace;
         d.menu = TheaterMenu::Diplomacy;
+    }
+
+    // Far-right slot: View summary at H72, or switch between Three Valleys and Skerry Strait!
+    if g.hour == END {
+        if button(
+            &f.bold,
+            m,
+            Rect::new(1112., 664., 148., 40.),
+            "View summary",
+            true,
+        ) {
+            d.summary = true;
+        }
+    } else if button(
+        &f.bold,
+        m,
+        Rect::new(1112., 664., 148., 40.),
+        if t.has_maritime() {
+            "Three Valleys"
+        } else {
+            "Skerry Strait"
+        },
+        false,
+    ) {
+        d.speed = 0;
+        d.switch_theater = true;
     }
 }
 
@@ -1064,8 +1232,13 @@ fn draw_command_panel(
         let loc = if u.strength == 0 {
             "Lost".into()
         } else if let Some(&to) = u.path.last() {
+            let prefix = if u.sea_transit.is_some() {
+                "At sea -> "
+            } else {
+                "To "
+            };
             format!(
-                "To {} · H{}",
+                "{prefix}{} · H{}",
                 t.province(to).unwrap().name,
                 d.game.hour + u.remaining + t.hours(&u.path)
             )
@@ -1091,6 +1264,7 @@ fn draw_command_panel(
     let ctrl = g.controller(d.target);
     let owner_spec = t.country(legal_owner).unwrap();
     let is_depot = g.countries.values().any(|cs| cs.depot == d.target);
+    let is_port = t.is_port(d.target);
 
     line(vec2(964., 282.), vec2(1260., 282.), 1., 0x476065);
     text(
@@ -1102,13 +1276,15 @@ fn draw_command_panel(
         BRASS,
     );
     text(&f.serif, &dest.name, 964., 334., 25, LIGHT);
+    let role_str = match (is_depot, is_port) {
+        (true, true) => "Depot · Port",
+        (true, false) => "Depot",
+        (false, true) => "Port",
+        (false, false) => "Province",
+    };
     text(
         &f.body,
-        &format!(
-            "{:?}   ·   {}",
-            dest.terrain,
-            if is_depot { "Depot" } else { "Province" }
-        ),
+        &format!("{:?}   ·   {role_str}", dest.terrain),
         964.,
         355.,
         14,
@@ -1185,7 +1361,14 @@ fn draw_command_panel(
         } else {
             format!("Arrival H{eta:02}")
         };
-        format!("{} links · {h}h · {status}", path.len() - 1)
+        let sea_leg = path
+            .windows(2)
+            .any(|p| t.sea_lane_between(p[0], p[1]).is_some());
+        if sea_leg {
+            format!("Sea crossing · {h}h · {status}")
+        } else {
+            format!("{} links · {h}h · {status}", path.len() - 1)
+        }
     } else {
         preview_err.unwrap_or_else(|| "Select a destination".into())
     };
@@ -1219,15 +1402,21 @@ fn draw_command_panel(
     };
     text(&f.body, &desc, 964., 534., 14, LIGHT);
     let hint = if s.path.is_empty() && u.strength > 0 {
-        g.relief_target(t, player, u.at).map_or_else(
-            || "Secure your depot or ally for transit.".to_owned(),
-            |pt| {
-                format!(
-                    "Reclaim {} to restore supply.",
-                    t.province(pt).unwrap().name
-                )
-            },
-        )
+        if s.reason.contains("sea") || s.reason.contains("convoy") {
+            "Assign escorts [N] to reopen sea lane.".to_owned()
+        } else {
+            g.relief_target(t, player, u.at).map_or_else(
+                || "Secure your depot or ally for transit.".to_owned(),
+                |pt| {
+                    format!(
+                        "Reclaim {} to restore supply.",
+                        t.province(pt).unwrap().name
+                    )
+                },
+            )
+        }
+    } else if t.has_maritime() {
+        "Escorts & Air cover [N] protect sea lanes.".to_owned()
     } else {
         "Allied territory carries supply; neutral land blocks it.".to_owned()
     };
@@ -1662,7 +1851,7 @@ fn draw_summary(t: &Theater, d: &mut TheaterDesk, f: &Type, m: Vec2) {
     };
     center(
         &f.bold,
-        "THREE VALLEYS   /   FINAL STANDINGS",
+        &format!("{}   /   FINAL STANDINGS", t.name().to_uppercase()),
         640.,
         130.,
         13,

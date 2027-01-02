@@ -1,6 +1,6 @@
 # Windows and Linux save exchange
 
-Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses five seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
+Run `cargo test --locked --test exchange -- --nocapture` for the local check. It uses six seed 4 campaigns. In each, frame zero is the initial state, frame 26 captures a save mid-campaign, and frame 72 is the final state.
 
 | Scenario | Save | Check |
 |---|---|---|
@@ -9,10 +9,11 @@ Run `cargo test --locked --test exchange -- --nocapture` for the local check. It
 | Regional strategy campaign (v3) | `region-v3.json` | At H26 Alder has a joint march in progress, three rifle factories and three hours of radio research. Reload must preserve all three and reject edited research progress. |
 | Local operations (v4) | `front-v4.json` | At H26 the lead at Kestrel has been cut off for four hours and the reserve is waiting. The replay commits the reserve, stops both and rejects an edited isolation count. |
 | Three Valleys diplomacy (v5) | `diplomacy-v5.json` | At H26 Alder has enacted War Economy, allied with Barrow, fought Corva and occupies Corva-owned Redvale. Replay settles the transfer at H30, unites all three countries in one alliance at H45, and rejects edited legal ownership. |
+| Skerry Strait maritime & air (v6) | `maritime-v6.json` | At H26 Alder holds an amphibious beachhead on Corva-owned Red Shore under naval raiding and air interdiction, with built convoys, naval escorts, air superiority and CAS active. Replay verifies H0–H72 parity through battle and peace settlement and rejects edited escort cost. |
 
-Native build jobs set `KESTREL_EXCHANGE=export` and upload all five saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json` and `diplomacy-v5-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
+Native build jobs set `KESTREL_EXCHANGE=export` and upload all six saves, `trace.json`, `region-v3-trace.json`, `front-v4-trace.json`, `diplomacy-v5-trace.json` and `maritime-v6-trace.json` in a Replay artifact per OS. The traces contain the producer OS and the campaigns' full canonical states. Two jobs on the same commit download the opposite system's artifact into `target/exchange/` and set `KESTREL_EXCHANGE=verify`. Run the same command with that environment variable to verify a manually downloaded foreign artifact.
 
-Verification checks the producer and commands, simulates all five campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
+Verification checks the producer and commands, simulates all six campaigns from their seeds, compares every encoded state and checks each resumed state from H26 through H72. Scripted orders keep AI policy changes out of this test. The edits check consistency with recorded orders. They cannot authenticate the origin of a save.
 
 The original v1 exchange passed both ways in [run 53155082444](https://github.com/undht/WorldWideWar/actions/runs/53155082444) at 6f798f5. A local pass alone only covers one operating system.
 
@@ -46,4 +47,20 @@ On replay, the loader starts from the static `Theater`, seed and player country,
 8. Advance `hour` and expire finished truces.
 
 Peace ratification validates every term atomically before applying transfers or returns, relocates a country's depot if transferred, ends hostilities, establishes a truce, and displaces any unit left in now-illegal territory to its nearest friendly or allied province. The loader compares the full reconstructed state to the saved state and rejects tampered ownership, stocks, treaties or counters.
+
+## Rules for v6 (air missions, naval routes, convoys and amphibious operations)
+
+Maritime scenarios (`Skerry Strait`, `www-skerry-strait-v6.json`) use version 6 (`DiplomaticCampaign` with `version: 6` and `maritime: Some(MaritimeState)`). Landlocked `v5` (`Three Valleys`, `maritime: None`) and earlier `v1`–`v4` formats remain byte-compatible and untouched.
+
+Naval escort assignments, naval raider assignments, air mission orders (`Interdiction`, `AirSuperiority`, `CloseAirSupport`) and convoy construction share the v6 command journal (`orders`). Each v6 tick executes in fixed order:
+
+1. Sort units by `UnitId`.
+2. Pay hourly upkeep and evaluate active naval and air missions in ascending `CountryId` order (escort `4` supply/h, raider `2` supply/h, air wing `3` supply/h; air wings stand down in `Storm` weather at `0` cost and `0` effect; unaffordable wings/flotillas stand down cleanly without negative stock). Compute per-zone net air interdiction, air superiority, close air support and per-lane effective convoy capacity.
+3. Advance land marches and amphibious sea crossings; sea crossings require an open embarkation port/coastal endpoint and `convoys > 0`. Heavy unescorted sea interdiction (`net >= 3`) deals transit losses on landing and hostile landings take a `-3` amphibious assault penalty.
+4. Allocate land and sea-lane depot supplies fairly across all countries; sea crossings require `convoys > 0` and `effective_sea_capacity > 0`. Record exact interdiction `delivery_lost` against un-interdicted capacity and apply convoy sinkings (`net / 3`) on actively interdicted lanes.
+5. Apply isolation counters and attrition (`2` strength/h starting on the 3rd isolated shift).
+6. Resolve coalition combat (including net Close Air Support and amphibious landing penalties) and retreats (a retreat across a sea lane requires an open, un-severed sea lane and `convoys > 0`).
+7. Execute active trade agreements across land links and open sea lanes.
+8. Run per-country industry, replacements, staff research, political capital income and cooldowns, then advance `hour` and expire truces.
+
 

@@ -42,6 +42,21 @@ pub struct AgreementId(pub u32);
 #[serde(transparent)]
 pub struct ProposalId(pub u32);
 
+/// Stable authored sea lane identifier, never a vector index.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SeaLaneId(pub u32);
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SeaLaneSpec {
+    pub id: SeaLaneId,
+    pub name: String,
+    pub endpoints: [ProvinceId; 2],
+    pub hours: u32,
+    pub capacity: u32,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CountrySpec {
@@ -58,6 +73,14 @@ pub struct CountrySpec {
     pub factories: u8,
     pub starting_stock: u32,
     pub starting_political: u32,
+    #[serde(default)]
+    pub starting_convoys: u32,
+    #[serde(default)]
+    pub starting_escorts: u32,
+    #[serde(default)]
+    pub starting_raiders: u32,
+    #[serde(default)]
+    pub starting_air_wings: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -92,10 +115,16 @@ struct RawTheater {
     links: Vec<[ProvinceId; 2]>,
     #[serde(default)]
     rails: Vec<[ProvinceId; 2]>,
+    #[serde(default)]
+    ports: Vec<ProvinceId>,
+    #[serde(default)]
+    sea_lanes: Vec<SeaLaneSpec>,
+    #[serde(default)]
+    initial_wars: Vec<[CountryId; 2]>,
     units: Vec<UnitSpec>,
 }
 
-/// Immutable static scenario definition for multi-country v5 campaigns.
+/// Immutable static scenario definition for multi-country v5/v6 campaigns.
 #[derive(Clone, Debug)]
 pub struct Theater {
     name: String,
@@ -104,7 +133,13 @@ pub struct Theater {
     provinces: Vec<TheaterProvince>,
     province_indices: HashMap<ProvinceId, usize>,
     neighbors: Vec<Vec<ProvinceId>>,
+    all_neighbors: Vec<Vec<ProvinceId>>,
     rails: BTreeSet<(ProvinceId, ProvinceId)>,
+    ports: BTreeSet<ProvinceId>,
+    sea_lanes: Vec<SeaLaneSpec>,
+    sea_lane_indices: HashMap<SeaLaneId, usize>,
+    sea_lane_links: BTreeMap<(ProvinceId, ProvinceId), SeaLaneId>,
+    initial_wars: Vec<[CountryId; 2]>,
     units: Vec<UnitSpec>,
 }
 
@@ -113,9 +148,14 @@ pub(crate) fn canonical_link(a: ProvinceId, b: ProvinceId) -> (ProvinceId, Provi
 }
 
 impl Theater {
-    /// Embedded original three-country scenario (Alder, Barrow, Corva).
+    /// Embedded original three-country land scenario (Alder, Barrow, Corva).
     pub fn three_valleys() -> Result<Self, String> {
         Self::from_json(include_str!("../../scenarios/three_valleys.json"))
+    }
+
+    /// Embedded three-country maritime and island scenario (Alder, Barrow, Corva).
+    pub fn skerry_strait() -> Result<Self, String> {
+        Self::from_json(include_str!("../../scenarios/skerry_strait.json"))
     }
 
     pub fn from_json(input: &str) -> Result<Self, String> {
@@ -129,6 +169,9 @@ impl Theater {
             mut provinces,
             links,
             rails,
+            ports,
+            mut sea_lanes,
+            initial_wars,
             mut units,
         } = raw;
         if name.trim().is_empty() {
@@ -239,13 +282,80 @@ impl Theater {
             rail_set.insert(pair);
         }
 
-        // Verify the entire theater graph is connected so all countries can interact.
+        let mut port_set = BTreeSet::new();
+        for p in ports {
+            if !province_indices.contains_key(&p) {
+                return Err(format!("unknown port province {}", p.0));
+            }
+            port_set.insert(p);
+        }
+
+        sea_lanes.sort_unstable_by_key(|l| l.id);
+        let mut sea_lane_indices = HashMap::with_capacity(sea_lanes.len());
+        let mut sea_lane_links = BTreeMap::new();
+        let mut all_neighbors = neighbors.clone();
+        for (idx, lane) in sea_lanes.iter().enumerate() {
+            if sea_lane_indices.insert(lane.id, idx).is_some() {
+                return Err(format!("duplicate sea lane ID {}", lane.id.0));
+            }
+            if lane.name.trim().is_empty() {
+                return Err(format!("sea lane {} has no name", lane.id.0));
+            }
+            if lane.hours == 0 || lane.capacity == 0 {
+                return Err(format!(
+                    "sea lane {} must have positive hours and capacity",
+                    lane.id.0
+                ));
+            }
+            let [a, b] = lane.endpoints;
+            if a == b {
+                return Err(format!(
+                    "sea lane {} self-links province {}",
+                    lane.id.0, a.0
+                ));
+            }
+            let &ia = province_indices
+                .get(&a)
+                .ok_or_else(|| format!("sea lane {} unknown province {}", lane.id.0, a.0))?;
+            let &ib = province_indices
+                .get(&b)
+                .ok_or_else(|| format!("sea lane {} unknown province {}", lane.id.0, b.0))?;
+            let pair = canonical_link(a, b);
+            if link_set.contains(&pair) {
+                return Err(format!(
+                    "sea lane {} duplicates land link {} - {}",
+                    lane.id.0, pair.0.0, pair.1.0
+                ));
+            }
+            if sea_lane_links.insert(pair, lane.id).is_some() {
+                return Err(format!(
+                    "duplicate sea lane between {} and {}",
+                    pair.0.0, pair.1.0
+                ));
+            }
+            all_neighbors[ia].push(b);
+            all_neighbors[ib].push(a);
+        }
+        for adj in &mut all_neighbors {
+            adj.sort_unstable();
+        }
+
+        for &[a, b] in &initial_wars {
+            if a == b {
+                return Err("initial war cannot pit a country against itself".into());
+            }
+            if !country_indices.contains_key(&a) || !country_indices.contains_key(&b) {
+                return Err("initial war references unknown country".into());
+            }
+        }
+
+        // Verify the combined land + sea theater graph is connected so all countries can interact.
         if !provinces.is_empty() {
             let mut seen = vec![false; provinces.len()];
             seen[0] = true;
             let mut stack = vec![0];
             while let Some(cur) = stack.pop() {
-                for id in &neighbors[cur] {
+                for id in &all_neighbors[cur] {
                     let next = province_indices[id];
                     if !seen[next] {
                         seen[next] = true;
@@ -285,13 +395,27 @@ impl Theater {
             provinces,
             province_indices,
             neighbors,
+            all_neighbors,
             rails: rail_set,
+            ports: port_set,
+            sea_lanes,
+            sea_lane_indices,
+            sea_lane_links,
+            initial_wars,
             units,
         })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn has_maritime(&self) -> bool {
+        !self.sea_lanes.is_empty()
+            || self
+                .countries
+                .iter()
+                .any(|c| c.starting_air_wings > 0 || c.starting_convoys > 0)
     }
 
     pub fn countries(&self) -> &[CountrySpec] {
@@ -310,8 +434,39 @@ impl Theater {
         Some(&self.provinces[*self.province_indices.get(&id)?])
     }
 
+    /// Land-only neighbors of `id`.
     pub fn neighbors(&self, id: ProvinceId) -> Option<&[ProvinceId]> {
         Some(&self.neighbors[*self.province_indices.get(&id)?])
+    }
+
+    /// Combined land and sea-lane neighbors of `id`.
+    pub fn all_neighbors(&self, id: ProvinceId) -> Option<&[ProvinceId]> {
+        Some(&self.all_neighbors[*self.province_indices.get(&id)?])
+    }
+
+    pub fn is_port(&self, id: ProvinceId) -> bool {
+        self.ports.contains(&id)
+    }
+
+    pub fn ports(&self) -> &BTreeSet<ProvinceId> {
+        &self.ports
+    }
+
+    pub fn sea_lanes(&self) -> &[SeaLaneSpec] {
+        &self.sea_lanes
+    }
+
+    pub fn sea_lane(&self, id: SeaLaneId) -> Option<&SeaLaneSpec> {
+        Some(&self.sea_lanes[*self.sea_lane_indices.get(&id)?])
+    }
+
+    pub fn sea_lane_between(&self, a: ProvinceId, b: ProvinceId) -> Option<&SeaLaneSpec> {
+        let id = *self.sea_lane_links.get(&canonical_link(a, b))?;
+        self.sea_lane(id)
+    }
+
+    pub fn initial_wars(&self) -> &[[CountryId; 2]] {
+        &self.initial_wars
     }
 
     pub fn units(&self) -> &[UnitSpec] {
@@ -323,6 +478,9 @@ impl Theater {
     }
 
     pub fn travel_time(&self, from: ProvinceId, to: ProvinceId) -> u32 {
+        if let Some(lane) = self.sea_lane_between(from, to) {
+            return lane.hours;
+        }
         if self.is_rail(from, to) {
             return 1;
         }
@@ -338,6 +496,9 @@ impl Theater {
     }
 
     pub fn base_capacity(&self, a: ProvinceId, b: ProvinceId, seed: u32) -> u32 {
+        if let Some(lane) = self.sea_lane_between(a, b) {
+            return lane.capacity;
+        }
         let (x, y) = canonical_link(a, b);
         if self.is_rail(x, y) {
             return 10;
@@ -359,13 +520,26 @@ impl Theater {
         base.saturating_sub(penalty).max(1)
     }
 
-    /// Shortest deterministic path (min travel hours, then lowest next ID).
+    /// Shortest deterministic land-only path (min travel hours, then lowest next ID).
     pub fn route(
         &self,
         from: ProvinceId,
         to: ProvinceId,
+        can_depart: impl FnMut(ProvinceId) -> bool,
+        can_enter: impl FnMut(ProvinceId) -> bool,
+    ) -> Option<Vec<ProvinceId>> {
+        self.route_with_edges(from, to, false, can_depart, can_enter, |_, _| true)
+    }
+
+    /// Shortest deterministic path across land links and optionally sea lanes.
+    pub fn route_with_edges(
+        &self,
+        from: ProvinceId,
+        to: ProvinceId,
+        include_sea: bool,
         mut can_depart: impl FnMut(ProvinceId) -> bool,
         mut can_enter: impl FnMut(ProvinceId) -> bool,
+        mut can_cross: impl FnMut(ProvinceId, ProvinceId) -> bool,
     ) -> Option<Vec<ProvinceId>> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
@@ -393,11 +567,19 @@ impl Theater {
             if cost != best[&at].0 {
                 continue;
             }
-            for &prev in self.neighbors(at)? {
+            let nbrs = if include_sea {
+                self.all_neighbors(at)?
+            } else {
+                self.neighbors(at)?
+            };
+            for &prev in nbrs {
                 if !can_depart(prev) {
                     continue;
                 }
                 if prev != from && !can_enter(prev) {
+                    continue;
+                }
+                if !can_cross(prev, at) {
                     continue;
                 }
                 let candidate = (cost + self.travel_time(prev, at), at);
