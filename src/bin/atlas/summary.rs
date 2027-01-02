@@ -95,8 +95,17 @@ pub(super) fn draw(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
             side_color(side),
         );
     }
-    for (i, (name, values)) in metrics(g).into_iter().enumerate() {
-        let y = 335. + 44. * i as f32;
+    let attrition = g
+        .operations
+        .as_ref()
+        .map(|o| ("     From encirclement", o.attrition));
+    let mut rows = metrics(g).to_vec();
+    if let Some(row) = attrition {
+        rows.insert(2, row)
+    }
+    let spacing = if g.operations.is_some() { 38. } else { 44. };
+    for (i, (name, values)) in rows.into_iter().enumerate() {
+        let y = 335. + spacing * i as f32;
         line(vec2(331., y), vec2(949., y), 1., 0x415658);
         text(&f.body, name, 332., y + 28., 17, LIGHT);
         for (x, v) in columns.into_iter().zip(values) {

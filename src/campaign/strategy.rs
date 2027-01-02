@@ -34,9 +34,11 @@ impl Campaign {
         game
     }
     pub fn has_decisions(&self) -> bool {
-        self.strategy
-            .as_ref()
-            .is_some_and(|s| !s.decisions.is_empty())
+        !self.orders.is_empty()
+            || self
+                .strategy
+                .as_ref()
+                .is_some_and(|s| !s.decisions.is_empty())
     }
     fn decide(&mut self, side: Country, change: Change) -> Result<(), String> {
         if self.hour >= END {
@@ -60,9 +62,11 @@ impl Campaign {
         self.decide(side, Change::Staff(order))
     }
     pub fn grouped(&self, side: Country) -> bool {
-        self.strategy
-            .as_ref()
-            .is_some_and(|s| s.staff[side.index()].grouped)
+        self.front(side).is_none()
+            && self
+                .strategy
+                .as_ref()
+                .is_some_and(|s| s.staff[side.index()].grouped)
     }
     pub fn bonus(&self, unit: &Formation, holding: bool) -> u32 {
         self.strategy.as_ref().map_or(0, |s| {
@@ -156,6 +160,7 @@ impl Campaign {
         let mut replay = match (saved.version, &saved.strategy) {
             (2, None) => Self::new(world, saved.seed, saved.player),
             (3, Some(_)) => Self::strategy(world, saved.seed, saved.player),
+            (4, Some(_)) => Self::operations(world, saved.seed, saved.player),
             _ => return None,
         };
         let mut moves = saved.orders.iter().peekable();
@@ -171,9 +176,13 @@ impl Campaign {
             }
             while moves.peek().is_some_and(|cmd| cmd.hour == h) {
                 let cmd = moves.next()?;
-                match cmd.target {
-                    Some(to) => replay.order(world, cmd.side, cmd.unit, to),
-                    None => replay.cancel(cmd.side, cmd.unit),
+                match (cmd.front, cmd.target) {
+                    (Some(action), Some(to)) => {
+                        replay.front_order(world, cmd.side, cmd.unit, to, action)
+                    }
+                    (Some(_), None) => return None,
+                    (None, Some(to)) => replay.order(world, cmd.side, cmd.unit, to),
+                    (None, None) => replay.cancel(cmd.side, cmd.unit),
                 }
                 .ok()?;
             }

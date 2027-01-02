@@ -1,10 +1,12 @@
 //! The province campaign is independent of the original Kestrel v1 scoring game.
 //! Both human and computer players submit orders to the same authority.
+mod operations;
 mod strategy;
 use crate::{
     network::{self, DEMAND, Delivery},
     world::{Country, ProvinceId, World},
 };
+pub use operations::{Front, FrontOrder, Operations};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use strategy::{GroupPlan, Strategy};
@@ -63,12 +65,16 @@ struct Command {
     side: Country,
     unit: usize,
     target: Option<ProvinceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    front: Option<FrontOrder>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Campaign {
     version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<Strategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Operations>,
     pub player: Country,
     pub seed: u32,
     pub hour: u32,
@@ -107,6 +113,7 @@ impl Campaign {
         let mut game = Self {
             version: 2,
             strategy: None,
+            operations: None,
             seed,
             player,
             hour: 0,
@@ -177,28 +184,25 @@ impl Campaign {
         to: ProvinceId,
     ) -> Result<(), String> {
         let (route, _) = self.preview(world, side, id, to)?;
-        let u = self.units.iter_mut().find(|u| u.id == id).unwrap();
-        if u.path == route[1..] {
-            return Ok(());
+        if self.set_route(world, id, &route) || self.front(side).is_some() {
+            self.record(side, id, Some(to));
         }
-        if u.path.first() != route.get(1) {
-            u.remaining = network::hours(world, &route[..2]);
-        }
-        u.path = route[1..].to_vec();
-        self.record(side, id, Some(to));
         Ok(())
     }
     pub fn cancel(&mut self, side: Country, id: usize) -> Result<(), String> {
         if self.authorized(side, id)?.path.is_empty() {
             return Err("No active order".into());
         }
-        self.units.iter_mut().find(|u| u.id == id).unwrap().stop();
+        self.halt(id);
         self.record(side, id, None);
         Ok(())
     }
     fn record(&mut self, side: Country, unit: usize, target: Option<ProvinceId>) {
-        self.changes[side.index()] += 1;
+        if let Some(ops) = &mut self.operations {
+            ops.fronts[side.index()] = None;
+        }
         self.orders.push(Command {
+            front: None,
             hour: self.hour,
             side,
             unit,
@@ -223,9 +227,12 @@ impl Campaign {
             .collect();
         let requests: Vec<_> = active.iter().map(|(_, u)| (u.id, u.side, u.at)).collect();
         let mut result = vec![Delivery::default(); self.units.len()];
-        for ((i, _), shipment) in active.into_iter().zip(network::deliver(
-            world, self.hour, self.seed, stock, &requests,
-        )) {
+        let shipments = if self.operations.is_some() {
+            network::field_deliver(world, self.hour, self.seed, stock, &requests, &self.control)
+        } else {
+            network::deliver(world, self.hour, self.seed, stock, &requests)
+        };
+        for ((i, _), shipment) in active.into_iter().zip(shipments) {
             result[i] = shipment;
         }
         result
@@ -239,6 +246,7 @@ impl Campaign {
             return;
         }
         self.units.sort_by_key(|u| u.id);
+        self.release_reserves(world);
         for u in &mut self.units {
             let Some(&next) = u.path.first() else {
                 continue;
@@ -269,6 +277,7 @@ impl Campaign {
             }
             u.supply = s;
         }
+        self.apply_isolation();
         self.resolve(world);
         self.finish_hour(world);
         self.hour += 1;
@@ -284,6 +293,12 @@ impl Campaign {
             }
         }
         let sides: Vec<_> = self.units.iter().map(|u| u.side).collect();
+        // Keep retreat eligibility independent of the order of simultaneous battles.
+        let prior_control = (self.operations.is_some()
+            && sites
+                .values()
+                .any(|ids| ids.iter().any(|&i| sides[i] != sides[ids[0]])))
+        .then(|| self.control.clone());
         let mut fallback = BTreeMap::new();
         for (&site, ids) in &sites {
             let mut power = [0; 2];
@@ -344,6 +359,11 @@ impl Campaign {
                         .iter()
                         .copied()
                         .filter(|&p| !network::closed(site, p, self.hour))
+                        .filter(|p| {
+                            prior_control.as_ref().is_none_or(|held| {
+                                !u.supply.path.is_empty() && held[p] == Some(u.side)
+                            })
+                        })
                         .filter(|p| {
                             sites
                                 .get(p)

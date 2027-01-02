@@ -38,6 +38,36 @@ pub fn capacity(a: ProvinceId, b: ProvinceId, hour: u32, seed: u32) -> u32 {
     }
 }
 
+/// All provinces experience the same conditions for six consecutive hours.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Weather {
+    Clear,
+    Rain,
+    Storm,
+}
+
+pub fn weather(hour: u32, seed: u32) -> Weather {
+    match (hour / 6 + seed % 4) % 4 {
+        1 => Weather::Rain,
+        2 => Weather::Storm,
+        _ => Weather::Clear,
+    }
+}
+
+/// Weather reduces freight capacity, never movement speed or depot stock.
+pub fn field_capacity(a: ProvinceId, b: ProvinceId, hour: u32, seed: u32) -> u32 {
+    let base = capacity(a, b, hour, seed);
+    if base == 0 {
+        return 0;
+    }
+    let penalty = match weather(hour, seed) {
+        Weather::Clear => 0,
+        Weather::Rain => 1,
+        Weather::Storm => 3,
+    };
+    base.saturating_sub(penalty).max(1)
+}
+
 fn travel_time(world: &World, from: ProvinceId, to: ProvinceId) -> u32 {
     // The railway bypasses the terrain penalty. Road costs depend on entry.
     match link(from, to) {
@@ -60,6 +90,33 @@ pub fn hours(world: &World, path: &[ProvinceId]) -> u32 {
 /// Fastest open path, including both endpoints. Closures use the departure
 /// hour as a snapshot. Recheck each hop before entering it.
 pub fn path(world: &World, from: ProvinceId, to: ProvinceId, hour: u32) -> Option<Vec<ProvinceId>> {
+    route(world, from, to, hour, |_| true)
+}
+
+/// The depot and every onward departure must be friendly. The destination
+/// may be contested or hostile, so a brigade can fight for its next province.
+pub fn field_path(
+    world: &World,
+    side: Country,
+    to: ProvinceId,
+    hour: u32,
+    control: &BTreeMap<ProvinceId, Option<Country>>,
+) -> Option<Vec<ProvinceId>> {
+    route(world, depot(side), to, hour, |p| {
+        control.get(&p) == Some(&Some(side))
+    })
+}
+
+fn route(
+    world: &World,
+    from: ProvinceId,
+    to: ProvinceId,
+    hour: u32,
+    can_depart: impl Fn(ProvinceId) -> bool,
+) -> Option<Vec<ProvinceId>> {
+    if !can_depart(from) {
+        return None;
+    }
     world.province(from)?;
     world.province(to)?;
     // Reverse Dijkstra. A cheaper suffix wins, then the lower next ID.
@@ -81,7 +138,7 @@ pub fn path(world: &World, from: ProvinceId, to: ProvinceId, hour: u32) -> Optio
             continue;
         }
         for &prev in world.neighbors(at)? {
-            if closed(prev, at, hour) {
+            if closed(prev, at, hour) || !can_depart(prev) {
                 continue;
             }
             let candidate = (cost + travel_time(world, prev, at), at);
@@ -103,30 +160,61 @@ pub struct Delivery {
     pub extra_hours: u32,
 }
 
-fn shipment(world: &World, from: ProvinceId, to: ProvinceId, hour: u32) -> Delivery {
+fn shipment(
+    world: &World,
+    side: Country,
+    to: ProvinceId,
+    hour: u32,
+    control: Option<&BTreeMap<ProvinceId, Option<Country>>>,
+) -> Delivery {
+    let from = depot(side);
+    let blocked = |reason: &str| Delivery {
+        reason: reason.into(),
+        ..Delivery::default()
+    };
+    if control.is_some_and(|held| held.get(&from) != Some(&Some(side))) {
+        return blocked("Encircled · depot lost");
+    }
     let Some(normal) = path(world, from, to, 0) else {
+        return blocked("No depot route");
+    };
+    let rail_cut = normal.windows(2).any(|p| closed(p[0], p[1], hour));
+    let enemy_cut = control.is_some_and(|held| {
+        normal
+            .windows(2)
+            .any(|p| held.get(&p[0]) != Some(&Some(side)))
+    });
+    if !rail_cut && !enemy_cut {
         return Delivery {
-            reason: "No depot route".into(),
+            path: normal,
             ..Delivery::default()
         };
-    };
-    if normal.windows(2).any(|p| closed(p[0], p[1], hour)) {
-        let Some(detour) = path(world, from, to, hour) else {
-            return Delivery {
-                reason: "Rail cut: no depot route".into(),
-                ..Delivery::default()
-            };
-        };
-        return Delivery {
-            extra_hours: hours(world, &detour) - hours(world, &normal),
-            path: detour,
-            reason: "Rail cut: ".into(),
-            received: 0,
-        };
     }
+    let detour = if let Some(held) = control {
+        let Some(route) = field_path(world, side, to, hour, held) else {
+            return blocked(if rail_cut {
+                "Encircled · rail cut"
+            } else {
+                "Encircled · supply cut"
+            });
+        };
+        route
+    } else {
+        let Some(route) = path(world, from, to, hour) else {
+            return blocked("Rail cut: no depot route");
+        };
+        route
+    };
     Delivery {
-        path: normal,
-        ..Delivery::default()
+        extra_hours: hours(world, &detour) - hours(world, &normal),
+        path: detour,
+        reason: if rail_cut {
+            "Rail cut: "
+        } else {
+            "Front cut · "
+        }
+        .into(),
+        received: 0,
     }
 }
 
@@ -140,9 +228,38 @@ pub fn deliver(
     stock: &mut [u32; 2],
     requests: &[(usize, Country, ProvinceId)],
 ) -> Vec<Delivery> {
+    allocate(world, hour, seed, stock, requests, None)
+}
+
+/// Field campaigns share the same allocator. Only route eligibility and
+/// weather-adjusted freight budgets change from the original simulation.
+pub fn field_deliver(
+    world: &World,
+    hour: u32,
+    seed: u32,
+    stock: &mut [u32; 2],
+    requests: &[(usize, Country, ProvinceId)],
+    control: &BTreeMap<ProvinceId, Option<Country>>,
+) -> Vec<Delivery> {
+    allocate(world, hour, seed, stock, requests, Some(control))
+}
+
+fn allocate(
+    world: &World,
+    hour: u32,
+    seed: u32,
+    stock: &mut [u32; 2],
+    requests: &[(usize, Country, ProvinceId)],
+    control: Option<&BTreeMap<ProvinceId, Option<Country>>>,
+) -> Vec<Delivery> {
+    let limit = if control.is_some() {
+        field_capacity
+    } else {
+        capacity
+    };
     let mut shipments: Vec<_> = requests
         .iter()
-        .map(|&(_, side, at)| shipment(world, depot(side), at, hour))
+        .map(|&(_, side, at)| shipment(world, side, at, hour, control))
         .collect();
     let mut order: Vec<_> = (0..requests.len())
         .filter(|&i| !shipments[i].path.is_empty())
@@ -165,7 +282,7 @@ pub fn deliver(
         for p in d.path.windows(2) {
             available
                 .entry(link(p[0], p[1]))
-                .or_insert_with(|| capacity(p[0], p[1], hour, seed));
+                .or_insert_with(|| limit(p[0], p[1], hour, seed));
         }
     }
     // Allocate one unit at a time. Charge the depot and every edge together,
@@ -184,7 +301,12 @@ pub fn deliver(
                     .find(|p| available[&link(p[0], p[1])] == 0)
                     .map(|p| {
                         let (a, b) = link(p[0], p[1]);
-                        format!("{a}-{b} cap {}", capacity(p[0], p[1], hour, seed))
+                        let cap = limit(p[0], p[1], hour, seed);
+                        if cap < capacity(p[0], p[1], hour, seed) {
+                            format!("{:?} · {a}-{b} cap {cap}", weather(hour, seed))
+                        } else {
+                            format!("{a}-{b} cap {cap}")
+                        }
                     })
             };
             if let Some(reason) = failure {

@@ -16,7 +16,7 @@ public class Client {
 '@ -ReferencedAssemblies System.Drawing.Primitives
 
 $outDir = (New-Item -ItemType Directory -Path target/playtest -Force).FullName
-$saveName = if ($Map) { 'www-kestrel-map-v3.json' } else { 'www-kestrel-v1.json' }
+$saveName = if ($Map) { 'www-kestrel-map-v4.json' } else { 'www-kestrel-v1.json' }
 $save = Join-Path $outDir $saveName
 function Invoke-Click([int]$x, [int]$y = 470) {
     # Map controls use a 1280 × 720 layout in a 960 × 540 client.
@@ -66,6 +66,52 @@ function Test-Map {
         throw 'Expected an empty Alder campaign at H0'
     }
     Save-View 'map-start'
+    Invoke-Click 838 685 # Front orders
+    Invoke-Click 255 268 # Hold reserve
+    Save-View 'front-orders'
+    Invoke-Click 1040 87
+    $held = Read-Campaign
+    if ($held.version -ne 4 -or $held.operations.fronts[0].target -ne 300 -or
+        $held.units[0].path[-1] -ne 300 -or $held.units[1].path.Count -ne 0) {
+        throw 'Hold reserve must send only the lead'
+    }
+    $heldSnapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35
+    Invoke-Click 1150 35
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $heldSnapshot) { throw 'Front plan changed on reload' }
+    Invoke-Click 838 685
+    Invoke-Click 852 441 # Commit the reserve
+    Invoke-Click 1040 87
+    $committed = Read-Campaign
+    if ($committed.operations.fronts[0].sent_to -ne 300 -or $committed.units[1].path[-1] -ne 300) {
+        throw 'Reserve did not join the advance'
+    }
+    Invoke-Click 838 685
+    Invoke-Click 1032 441 # Stop both
+    Invoke-Click 1040 87
+    $stopped = Read-Campaign
+    if ($null -ne $stopped.operations.fronts[0] -or $stopped.units[0].path.Count -or
+        $stopped.units[1].path.Count) { throw 'Stop both failed' }
+    Invoke-Click 1215 35
+    Invoke-Click 1180 94 # Veyra starts cut off in the north
+    Invoke-Click 153 103
+    Save-View 'encirclement'
+    Invoke-Click 838 685
+    Invoke-Click 255 327 # Auto reserve
+    Invoke-Click 1040 87
+    Invoke-Click 635 35
+    Start-Sleep -Milliseconds 1250
+    Invoke-Click 553 35
+    $deployed = Read-Campaign
+    if (!$deployed.operations.fronts[1].automatic -or $deployed.operations.fronts[1].sent_to -ne 300) {
+        throw 'Veyra did not send its reserve to the cut'
+    }
+    Save-View 'auto-reserve'
+    Write-Host 'Front passed. Hold, reload, commit, stop and automated relief verified.'
+    Invoke-Click 1215 35
+    Invoke-Click 1100 94
+    Invoke-Click 53 103
     Invoke-Click 1050 604 # Issue order to Kestrel Crossing
     $ordered = Read-Campaign
     if ($ordered.orders.Count -ne 1 -or $ordered.orders[0].unit -ne 0 -or
@@ -106,10 +152,10 @@ function Test-Map {
     Invoke-Click 430 562 # Return to map
     if ((Read-Campaign).hour -ne 72) { throw 'Campaign did not reach the deadline' }
     Invoke-Click 380 103 # Regional campaign
-    $save = Join-Path $outDir 'www-kestrel-region-v3.json'
+    $save = Join-Path $outDir 'www-kestrel-region-v4.json'
     Invoke-Click 245 103 # Terrain
     $region = Read-Campaign
-    if ($region.hour -ne 0 -or $region.version -ne 3 -or
+    if ($region.hour -ne 0 -or $region.version -ne 4 -or
         @($region.control.PSObject.Properties).Count -ne 111) { throw 'Wrong regional campaign' }
     Save-View 'regional'
 

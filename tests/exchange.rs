@@ -1,7 +1,7 @@
-//! CI exchanges all three Kestrel save formats and full replays between native
+//! CI exchanges all four Kestrel save formats and full replays between native
 //! platforms. Plain cargo test runs the same checks locally.
 use frontier::Game;
-use frontier::campaign::Campaign;
+use frontier::campaign::{Campaign, FrontOrder};
 use frontier::industry::{IndustryOrder, Product};
 use frontier::staff::{StaffOrder, Technology};
 use frontier::world::{
@@ -214,14 +214,69 @@ fn step_region(world: &World, game: &mut Campaign) {
 
 #[test]
 fn regional_strategy_exchange() {
+    let w = World::regional().unwrap();
+    let mut game = Campaign::strategy(&w, SEED, Alder);
+    let mut resumed = exchange_map(&w, &mut game, "region-v3", step_region);
+    let strategy = resumed.strategy.as_ref().unwrap();
+    assert_eq!(strategy.staff[0].progress, 3);
+    assert_eq!(strategy.industry[0].rifle_factories, 3);
+    assert!(resumed.grouped(Alder));
+    assert_eq!(
+        resumed.unit(0).unwrap().path.last(),
+        Some(&ProvinceId(1104))
+    );
+    resumed.strategy.as_mut().unwrap().staff[0].progress += 1;
+    assert!(
+        Campaign::load(&w, &resumed.encode()).is_none(),
+        "accepted edited research"
+    );
+}
+
+fn step_front(w: &World, game: &mut Campaign) {
+    match game.hour {
+        0 => game.order(w, Alder, 0, ProvinceId(140)).unwrap(),
+        1 => game
+            .front_order(w, Alder, 0, w.objective(), FrontOrder::Hold)
+            .unwrap(),
+        26 => game
+            .front_order(w, Alder, 0, w.objective(), FrontOrder::Commit)
+            .unwrap(),
+        35 => game
+            .front_order(w, Alder, 0, w.objective(), FrontOrder::Stop)
+            .unwrap(),
+        _ => {}
+    }
+    game.tick(w);
+}
+
+#[test]
+fn front_and_encirclement_exchange() {
+    let w = World::kestrel().unwrap();
+    let mut game = Campaign::operations(&w, SEED, Alder);
+    let mut resumed = exchange_map(&w, &mut game, "front-v4", step_front);
+    assert_eq!(resumed.front(Alder).unwrap().sent_to, None);
+    let ops = resumed.operations.as_mut().unwrap();
+    assert_eq!(ops.isolated[0], 4);
+    assert_eq!(ops.attrition[0], 4);
+    ops.isolated[0] = 0;
+    assert!(
+        Campaign::load(&w, &resumed.encode()).is_none(),
+        "accepted edited isolation"
+    );
+}
+
+fn exchange_map(
+    world: &World,
+    game: &mut Campaign,
+    label: &str,
+    step: fn(&World, &mut Campaign),
+) -> Campaign {
     let dir = Path::new("target/exchange");
-    let save_path = dir.join("region-v3.json");
-    let trace_path = dir.join("region-v3-trace.json");
-    let world = World::regional().unwrap();
-    let mut game = Campaign::strategy(&world, SEED, Alder);
+    let save_path = dir.join(format!("{label}.json"));
+    let trace_path = dir.join(format!("{label}-trace.json"));
     let mut states = vec![game.encode()];
     for _ in 0..HOURS {
-        step_region(&world, &mut game);
+        step(world, game);
         states.push(game.encode());
     }
     assert!(!game.battles.is_empty());
@@ -232,7 +287,7 @@ fn regional_strategy_exchange() {
             assert_eq!(producer, foreign_os());
             assert_eq!(recorded.len(), states.len());
             for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
-                assert_eq!(*local, foreign, "regional replay differs at H{hour}");
+                assert_eq!(*local, foreign, "{label} replay differs at H{hour}");
             }
             (foreign_os(), fs::read_to_string(save_path).unwrap())
         }
@@ -245,33 +300,19 @@ fn regional_strategy_exchange() {
         Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
         other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
     };
-    assert_eq!(save, states[SAVE_AT], "regional H26 save mismatch");
-    let mut resumed = Campaign::load(&world, &save).expect("H26 regional save rejected");
-    let strategy = resumed.strategy.as_ref().unwrap();
-    assert_eq!(strategy.staff[0].progress, 3);
-    assert_eq!(strategy.industry[0].rifle_factories, 3);
-    assert!(resumed.grouped(Alder));
-    assert_eq!(
-        resumed.unit(0).unwrap().path.last(),
-        Some(&ProvinceId(1104))
-    );
-    let mut edited = resumed.clone();
-    edited.strategy.as_mut().unwrap().staff[0].progress += 1;
-    assert!(
-        Campaign::load(&world, &edited.encode()).is_none(),
-        "accepted edited research"
-    );
+    assert_eq!(save, states[SAVE_AT], "{label} H26 save mismatch");
+    let saved = Campaign::load(world, &save).expect("H26 map save rejected");
+    let mut resumed = saved.clone();
     for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
         if hour > SAVE_AT {
-            step_region(&world, &mut resumed);
+            step(world, &mut resumed);
         }
         assert_eq!(
             &resumed.encode(),
             expected,
-            "regional reload differs at H{hour}"
+            "{label} reload differs at H{hour}"
         );
     }
-    println!(
-        "{source} -> {OS}: regional v3 replay H0–H72, reload H26–H72 and edited research checked"
-    );
+    println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
+    saved
 }

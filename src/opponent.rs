@@ -1,4 +1,4 @@
-//! Deterministic town orders from public position, route and supply information.
+//! Deterministic town and relief orders from public position, route and supply information.
 use crate::{
     campaign::{Campaign, END},
     network,
@@ -19,6 +19,60 @@ struct Arrival {
     idle: bool,
 }
 
+fn committed(game: &Campaign, id: usize, eta: u32) -> bool {
+    game.hour + eta < END
+        && game
+            .last_order_hour(id)
+            .is_some_and(|hour| game.hour - hour < 4)
+}
+
+/// None leaves the ordinary town policy in charge. An empty order list
+/// deliberately holds the front while existing relief reaches the break.
+fn relieve(world: &World, game: &Campaign, side: Country) -> Option<Vec<(usize, ProvinceId)>> {
+    let town = world.objective();
+    let force = game
+        .units
+        .iter()
+        .filter(|u| u.side == side && u.strength > 0);
+    let target = force
+        .clone()
+        .filter_map(|u| {
+            let at = game.relief_target(world, side, u.at)?;
+            Some((u.at != town, u.id, at))
+        })
+        .min()?
+        .2;
+    if target == town {
+        // At H0, securing Kestrel is also Veyra's route to its northern flank.
+        return None;
+    }
+    if force
+        .clone()
+        .any(|u| u.path.contains(&target) || u.path.last().is_some_and(|&p| p != town))
+    {
+        return Some(Vec::new());
+    }
+    // Send a connected reserve before pulling the garrison off the objective.
+    let (_, _, _, eta, id) = force
+        .filter_map(|u| {
+            let (_, eta) = game.preview(world, side, u.id, target).ok()?;
+            let isolated =
+                network::field_path(world, side, u.at, game.hour, &game.control).is_none();
+            (game.hour + eta <= END).then_some((
+                u.at == town,
+                isolated,
+                !u.path.is_empty(),
+                eta,
+                u.id,
+            ))
+        })
+        .min()?;
+    if committed(game, id, eta) {
+        return Some(Vec::new());
+    }
+    Some(vec![(id, target)])
+}
+
 /// Preview a wave of legal moves without changing the state the other side sees.
 pub fn plan(
     world: &World,
@@ -30,6 +84,10 @@ pub fn plan(
     let left = END.saturating_sub(game.hour);
     if left == 0 {
         return Vec::new();
+    }
+    let operational = policy == Policy::Adaptive && game.operations.is_some();
+    if operational && let Some(response) = relieve(world, game, side) {
+        return response;
     }
     let mut arrivals = Vec::new();
     for unit in &game.units {
@@ -72,6 +130,9 @@ pub fn plan(
     let mut orders = Vec::new();
     for unit in arrivals.iter().filter(|u| u.side == side && u.idle) {
         if policy == Policy::Adaptive {
+            if operational && committed(game, unit.id, unit.eta) {
+                continue;
+            }
             // If an early arrival would be driven back, wait for the slower ally.
             // Re-evaluate on every tick. Never interrupt a march already underway.
             let mut friendly = 0;

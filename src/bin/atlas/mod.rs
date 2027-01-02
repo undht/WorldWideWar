@@ -1,6 +1,7 @@
 mod geometry;
 mod industry;
 mod map;
+mod operations;
 mod panel;
 mod profiling;
 mod staff;
@@ -134,6 +135,7 @@ enum Menu {
     None,
     Industry,
     Staff,
+    Operations,
 }
 struct Desk {
     menu: Menu,
@@ -164,12 +166,12 @@ impl Desk {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(if regional {
-                "www-kestrel-region-v3.json"
+                "www-kestrel-region-v4.json"
             } else {
-                "www-kestrel-map-v3.json"
+                "www-kestrel-map-v4.json"
             });
         Self {
-            game: Campaign::strategy(w, 4, Country::Alder),
+            game: Campaign::operations(w, 4, Country::Alder),
             menu: Menu::None,
             terrain: false,
             regional,
@@ -212,7 +214,7 @@ impl Desk {
         self.cam.reset();
     }
     fn restart(&mut self, w: &World, side: Country) {
-        self.replace(w, Campaign::strategy(w, self.game.seed, side));
+        self.replace(w, Campaign::operations(w, self.game.seed, side));
         self.notify(format!(
             "Commanding {side:?}. Capture Kestrel Crossing by H72."
         ));
@@ -353,6 +355,7 @@ fn campaign_frame(
     panel::draw(w, d, fonts, input, hovered, &supply, preview.as_ref());
     match menu {
         Menu::Staff => staff::draw(d, fonts, mouse),
+        Menu::Operations => operations::draw(w, d, fonts, mouse),
         Menu::Industry => industry::draw(d, fonts, mouse),
         Menu::None if modal => summary::draw(w, d, fonts, mouse),
         Menu::None => d.advance(w),

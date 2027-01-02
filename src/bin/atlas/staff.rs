@@ -163,7 +163,11 @@ pub(super) fn draw(d: &mut Desk, f: &Type, m: Vec2) {
     text(&f.bold, "04    COMMAND GROUP", 186., 564., 15, BRASS);
     text(
         &f.body,
-        "Link both brigades for joint move and stop orders.",
+        if d.game.front(side).is_some() {
+            "Linked orders resume when the front plan ends."
+        } else {
+            "Link both brigades for joint move and stop orders."
+        },
         186.,
         590.,
         17,

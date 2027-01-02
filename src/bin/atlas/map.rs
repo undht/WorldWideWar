@@ -204,6 +204,25 @@ fn background(w: &World, a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>
         }
     }
     for pass in 0..2 {
+        // Draw each shared front once on the same detailed edges as the
+        // provinces. Selected and hovered province outlines stay on top.
+        if pass == 1 && d.game.operations.is_some() && !d.terrain && !d.supply {
+            for cell in shown().filter(|cell| d.game.control[&cell.id] == Some(Country::Alder)) {
+                for edge in &cell.boundaries {
+                    if d.game.control[&edge.other] != Some(Country::Veyra) {
+                        continue;
+                    }
+                    for i in edge.segments.clone() {
+                        let p = proj(cell.border[i]);
+                        let q = proj(cell.border[(i + 1) % cell.border.len()]);
+                        if crosses_view(p, q) {
+                            line(p, q, 5., 0x672b24);
+                            line(p, q, 2., 0xff9a73);
+                        }
+                    }
+                }
+            }
+        }
         for cell in shown() {
             let emphasized = cell.id == d.target || Some(cell.id) == hover;
             if (pass == 1) != emphasized {
@@ -297,7 +316,11 @@ pub(super) fn draw(
             if !crosses_view(x, y) {
                 continue;
             }
-            let cap = network::capacity(cell.id, id, g.hour, g.seed);
+            let cap = if g.operations.is_some() {
+                network::field_capacity(cell.id, id, g.hour, g.seed)
+            } else {
+                network::capacity(cell.id, id, g.hour, g.seed)
+            };
             let feeder = id.0 >= 1000;
             let rail = !feeder && cell.id.0 <= 150 && id.0 != 210;
             let incident =
@@ -401,6 +424,22 @@ pub(super) fn draw(
             };
             labels.push((priority, cell));
         }
+        if g.front(g.player).is_some_and(|front| front.target == id) {
+            // Brass pennant marks the objective even after selecting another province.
+            line(p + vec2(16., -11.), p + vec2(16., 13.), 3., INK);
+            draw_triangle(
+                p + vec2(16., -12.),
+                p + vec2(34., -6.),
+                p + vec2(16., 0.),
+                color(INK),
+            );
+            draw_triangle(
+                p + vec2(18., -9.),
+                p + vec2(30., -6.),
+                p + vec2(18., -3.),
+                color(BRASS),
+            );
+        }
         if selected {
             draw_circle_lines(p.x, p.y, 16., 3., color(INK));
             draw_circle_lines(p.x, p.y, 13., 3., color(BRASS));
@@ -489,6 +528,9 @@ pub(super) fn draw(
     }
     for (q, badge) in badges {
         unit_badge(q, badge.side, badge.selected);
+        if g.operations.is_some() && supply[badge.first].path.is_empty() {
+            outline(Rect::new(q.x - 24., q.y - 13., 48., 26.), 2., RED);
+        }
         let count;
         let label = if badge.count == 1 {
             code(badge.first)

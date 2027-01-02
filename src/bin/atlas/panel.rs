@@ -6,6 +6,23 @@ fn heading(f: &Type, label: &str, y: f32) {
 fn rule(y: f32) {
     line(vec2(964., y), vec2(1260., y), 1., 0x476065)
 }
+fn slot(d: &Desk, v: u8) -> PathBuf {
+    let area = if d.regional { "region" } else { "map" };
+    d.save
+        .with_file_name(format!("www-kestrel-{area}-v{v}.json"))
+}
+fn save_slot(d: &Desk) -> PathBuf {
+    slot(
+        d,
+        if d.game.operations.is_some() {
+            4
+        } else if d.game.strategy.is_some() {
+            3
+        } else {
+            2
+        },
+    )
+}
 fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
     fill(Rect::new(0., 0., 1280., 68.), INK);
     line(vec2(0., 67.), vec2(1280., 67.), 2., 0xbb995b);
@@ -86,7 +103,7 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         }
     }
     if button(&f.bold, m, Rect::new(1045., 16., 64., 36.), "Save", false) {
-        let s = if std::fs::write(&d.save, d.game.encode()).is_ok() {
+        let s = if std::fs::write(save_slot(d), d.game.encode()).is_ok() {
             "Map campaign saved."
         } else {
             "Cannot write map save."
@@ -94,11 +111,11 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         d.notify(s)
     }
     if button(&f.bold, m, Rect::new(1115., 16., 64., 36.), "Load", false) {
-        let path = if !d.regional && !d.save.exists() {
-            d.save.with_file_name("www-kestrel-map-v2.json")
-        } else {
-            d.save.clone()
-        };
+        let path = [4, 3, 2]
+            .into_iter()
+            .map(|v| slot(d, v))
+            .find(|p| p.exists())
+            .unwrap_or_else(|| d.save.clone());
         match std::fs::read_to_string(path)
             .ok()
             .and_then(|s| Campaign::load(w, &s))
@@ -252,7 +269,19 @@ fn command(
         fill(Rect::new(973., y + 10., 32., 36.), marker(Some(side)));
         center(&f.bold, code(i), 989., y + 24., 14, LIGHT);
         center(&f.bold, &u.strength.to_string(), 989., y + 39., 12, LIGHT);
+        let role = d.game.front(side).map(|p| {
+            if p.lead == i {
+                "Lead"
+            } else if p.sent_to.is_none() {
+                "Reserve"
+            } else {
+                "Deployed"
+            }
+        });
         text(&f.bold, group(i), 1016., y + 22., 17, LIGHT);
+        if let Some(role) = role {
+            text(&f.bold, role, 1145., y + 22., 14, BRASS);
+        }
         let loc = if u.strength == 0 {
             "Lost".into()
         } else if let Some(to) = u.path.last() {
@@ -377,24 +406,57 @@ fn command(
         16,
         col,
     );
-    let desc = if u.strength == 0 {
-        "Formation lost".into()
-    } else if s.extra_hours > 0 {
-        format!("{}   +{}h", s.reason, s.extra_hours)
+    if let Some(ops) = g
+        .operations
+        .as_ref()
+        .filter(|_| u.strength > 0 && s.path.is_empty())
+    {
+        let streak = ops.isolated[u.id];
+        let warning = if streak >= 2 {
+            "−2 strength next shift".into()
+        } else {
+            format!("{}h until attrition", 2 - streak)
+        };
+        let hint = g.relief_target(w, side, u.at).map_or_else(
+            || "Wait for the rail link to reopen.".to_owned(),
+            |point| format!("Reopen the line at {}.", w.province(point).unwrap().name),
+        );
+        text(
+            &f.bold,
+            &format!("Encircled   /   {warning}"),
+            964.,
+            530.,
+            15,
+            RED,
+        );
+        text(&f.body, &hint, 964., 552., 14, LIGHT);
     } else {
-        s.reason.clone()
-    };
-    text(&f.body, &desc, 964., 530., 15, LIGHT);
-    let suggestion = if g.stock[side.index()] == 0 {
-        "Depot exhausted."
-    } else if s.received < 5 {
-        "Move off the shared link to free capacity."
-    } else if d.supply {
-        "Numbers on links show hourly capacity."
-    } else {
-        "Open Supply to trace the depot route."
-    };
-    text(&f.body, suggestion, 964., 552., 14, DIM);
+        let desc = if u.strength == 0 {
+            "Formation lost".into()
+        } else if s.extra_hours > 0 {
+            format!("{}   +{}h", s.reason, s.extra_hours)
+        } else {
+            s.reason.clone()
+        };
+        let size = if measure_text(&desc, Some(&f.body), 15, 1.).width > 294. {
+            13
+        } else {
+            15
+        };
+        text(&f.body, &desc, 964., 530., size, LIGHT);
+        let suggestion = if u.strength == 0 {
+            "Choose a surviving brigade."
+        } else if g.stock[side.index()] == 0 {
+            "Depot exhausted."
+        } else if s.received < 5 {
+            "Move off the shared link to free capacity."
+        } else if d.supply {
+            "Numbers on links show hourly capacity."
+        } else {
+            "Open Supply to trace the depot route."
+        };
+        text(&f.body, suggestion, 964., 552., 14, DIM);
+    }
     let mut members = g.units.iter().filter(|x| x.side == side && x.strength > 0);
     let ordered = if let Some(plan) = &plans {
         plan.as_ref().is_ok_and(|plan| plan.assigned)
@@ -637,6 +699,8 @@ pub(super) fn draw(
         "Plains   /   Forest   /   Hills   /   Urban      ·      Hover for terrain".into()
     } else if d.supply {
         "Depot path    /    Hourly link capacity    /    CUT = rail closed".into()
+    } else if g.operations.is_some() {
+        "Red line    /    Opposing control      ·      Gold flag    /    Front objective".into()
     } else {
         "Railway north    /    Valley road south    /    Rail cut H22–30".into()
     };
@@ -665,11 +729,29 @@ pub(super) fn draw(
             "Kestrel Crossing at H72   /   {}. See Reports for battles and losses.",
             country(g.winner())
         )
+    } else if let Some(plan) = g.front(g.player) {
+        let reserve = code(plan.lead ^ 1);
+        let task = if let Some(to) = plan.sent_to {
+            format!("{reserve} to {}", w.province(to).unwrap().name)
+        } else if plan.automatic {
+            format!("{reserve} in auto reserve")
+        } else {
+            format!("{reserve} holding in reserve")
+        };
+        format!(
+            "{} leads at {}    /    {task}",
+            code(plan.lead),
+            w.province(plan.target).unwrap().name
+        )
     } else {
-        "Hold Kestrel Crossing at H72. Select a formation, click a province, then issue the order."
-            .into()
+        "Hold Kestrel Crossing at H72. Pick a brigade and a province to issue orders.".into()
     };
-    text(&f.bold, &msg, 134., 677., 16, LIGHT);
+    let size = if measure_text(&msg, Some(&f.bold), 16, 1.).width > 600. {
+        14
+    } else {
+        16
+    };
+    text(&f.bold, &msg, 134., 677., size, LIGHT);
     text(
         &f.body,
         "Drag to pan     /     Wheel to zoom     /     Home to fit     /     Space to play or pause",
@@ -678,6 +760,44 @@ pub(super) fn draw(
         14,
         DIM,
     );
+    if g.operations.is_some() {
+        let r = Rect::new(749., 658., 179., 52.);
+        let weather = network::weather(g.hour, g.seed);
+        fill(r, if r.contains(m) { 0x496064 } else { 0x304346 });
+        outline(
+            r,
+            1.5,
+            if g.front(g.player).is_some() {
+                BRASS
+            } else {
+                0x63797e
+            },
+        );
+        center(&f.bold, "Front orders    [P]", 838., 678., 16, LIGHT);
+        let forecast = if g.hour == END {
+            "Campaign ended".to_owned()
+        } else {
+            format!(
+                "{weather:?}   /   H{:02}–{:02}",
+                g.hour / 6 * 6,
+                g.hour / 6 * 6 + 5
+            )
+        };
+        let tint = match weather {
+            network::Weather::Clear => GREEN,
+            network::Weather::Rain => 0x98c9ed,
+            network::Weather::Storm => RED,
+        };
+        center(&f.bold, &forecast, 838., 699., 14, tint);
+        if d.menu == Menu::None
+            && !d.summary
+            && (is_key_pressed(KeyCode::P)
+                || (r.contains(m) && is_mouse_button_pressed(MouseButton::Left)))
+        {
+            d.speed = 0;
+            d.menu = Menu::Operations;
+        }
+    }
     heading(f, "TOWN CONTROL", 676.);
     text(
         &f.bold,

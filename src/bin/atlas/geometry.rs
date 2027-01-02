@@ -76,7 +76,13 @@ pub struct Atlas {
     pub cells: Vec<Cell>,
 }
 
+pub struct Boundary {
+    pub other: ProvinceId,
+    pub segments: std::ops::Range<usize>,
+}
+
 pub struct Cell {
+    pub boundaries: Vec<Boundary>,
     pub id: ProvinceId,
     pub center: Vec2,
     pub bounds: Rect,
@@ -115,11 +121,12 @@ impl Atlas {
             .iter()
             .zip(&sites)
             .map(|(province, &center)| {
-                let border = outline(center, &sites);
+                let (border, boundaries) = outline(center, &sites, world);
                 let triangles = edges(&border).map(|(a, b)| [center, a, b]).collect();
                 let min = border.iter().copied().fold(center, Vec2::min) - Vec2::splat(0.002);
                 let max = border.iter().copied().fold(center, Vec2::max) + Vec2::splat(0.002);
                 Cell {
+                    boundaries,
                     bounds: Rect::new(min.x, min.y, max.x - min.x, max.y - min.y),
                     id: province.id,
                     center,
@@ -170,7 +177,8 @@ fn perimeter(a: Vec2, b: Vec2) -> bool {
     (a.x == b.x && (a.x == MIN.x || a.x == MAX.x)) || (a.y == b.y && (a.y == MIN.y || a.y == MAX.y))
 }
 
-fn outline(center: Vec2, sites: &[Vec2]) -> Vec<Vec2> {
+fn outline(center: Vec2, sites: &[Vec2], world: &World) -> (Vec<Vec2>, Vec<Boundary>) {
+    let mut boundaries = Vec::new();
     let polygon = voronoi(center, sites);
     let mut border = vec![];
     for (a, b) in edges(&polygon) {
@@ -180,11 +188,13 @@ fn outline(center: Vec2, sites: &[Vec2]) -> Vec<Vec2> {
         }
         // The closest other site to a bisector's midpoint owns its far side.
         let mid = (a + b) * 0.5;
-        let other = sites
+        let start = border.len() - 1;
+        let (index, other) = sites
             .iter()
             .copied()
-            .filter(|&p| p != center)
-            .min_by(|p, q| p.distance_squared(mid).total_cmp(&q.distance_squared(mid)))
+            .enumerate()
+            .filter(|&(_, p)| p != center)
+            .min_by(|(_, p), (_, q)| p.distance_squared(mid).total_cmp(&q.distance_squared(mid)))
             .expect("internal border needs two sites");
         // Use the same arithmetic on either side of the border.
         if (a.x, a.y) < (b.x, b.y) {
@@ -194,8 +204,12 @@ fn outline(center: Vec2, sites: &[Vec2]) -> Vec<Vec2> {
             subdivide(b, a, [center, other], &mut border);
             border[start..].reverse();
         }
+        boundaries.push(Boundary {
+            other: world.provinces()[index].id,
+            segments: start..border.len(),
+        });
     }
-    border
+    (border, boundaries)
 }
 
 // Clip the overscan rectangle against each perpendicular bisector. Compute
@@ -350,24 +364,36 @@ mod tests {
         let mut shared = 0;
         for cell in &atlas.cells {
             assert_eq!(atlas.pick(cell.center), Some(cell.id));
-            for &[center, a, b] in &cell.triangles {
+            for (index, &[center, a, b]) in cell.triangles.iter().enumerate() {
                 let twice = (b - a).perp_dot(center - a);
                 assert!(twice > 0., "fold at {:?}, {a} to {b}", cell.id);
                 area += f64::from(twice) * 0.5;
-                if let Some(first) = segments.remove(&(key(b), key(a))) {
+                let across = cell
+                    .boundaries
+                    .iter()
+                    .find(|e| e.segments.contains(&index))
+                    .map(|e| e.other);
+                assert_eq!(across.is_none(), perimeter(a, b));
+                if let Some((first, other)) = segments.remove(&(key(b), key(a))) {
+                    assert_eq!(other, Some(cell.id));
+                    assert_eq!(across, Some(first));
                     let mid = (a + b) * 0.5;
                     assert_eq!(atlas.pick(mid), Some(first), "shared edge at {mid}");
                     let round_trip = camera.unproject(camera.project(mid));
                     assert_eq!(atlas.pick(round_trip), Some(first), "after zoom: {mid}");
                     shared += 1;
                 } else {
-                    assert!(segments.insert((key(a), key(b)), cell.id).is_none());
+                    assert!(
+                        segments
+                            .insert((key(a), key(b)), (cell.id, across))
+                            .is_none()
+                    );
                 }
             }
         }
         assert!(shared > 0);
         // Only the rectangular outside perimeter can have unmatched edges.
-        for ((a, b), id) in segments {
+        for ((a, b), (id, _)) in segments {
             let a = vec2(f32::from_bits(a.0), f32::from_bits(a.1));
             let b = vec2(f32::from_bits(b.0), f32::from_bits(b.1));
             assert!(perimeter(a, b), "unmatched {id:?}: {a}, {b}");
