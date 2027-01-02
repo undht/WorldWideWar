@@ -87,7 +87,25 @@ function Test-Map {
     $null = Read-Campaign
     if ((Get-Content -Raw $save) -cne $snapshot) { throw 'Map load failed to restore the order' }
     Save-View 'map-restored'
-    Write-Host 'Map passed: H0 order 0 -> 300, restart, both countries, save and reload.'
+
+    Invoke-Click 835 35 # Tutorial
+    Save-View 'tutorial-start'
+    Invoke-Click 1100 398 # Identify the bottleneck
+    Invoke-Click 213 398 # Willow Ford
+    Invoke-Click 1100 527 # Issue order
+    Start-Sleep -Milliseconds 400
+    Invoke-Click 1100 527 # Run two hours
+    Save-View 'tutorial-done'
+    Invoke-Click 1180 35 # Exit tutorial
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $snapshot) { throw 'Tutorial changed the campaign' }
+
+    Invoke-Click 730 35 # 6x speed
+    Start-Sleep -Seconds 16
+    Save-View 'campaign-summary'
+    Invoke-Click 430 562 # Return to map
+    if ((Read-Campaign).hour -ne 72) { throw 'Campaign did not reach the deadline' }
+    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation and H72.'
 }
 
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)

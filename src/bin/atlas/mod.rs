@@ -1,6 +1,8 @@
 mod geometry;
 mod map;
 mod panel;
+mod summary;
+mod tutorial;
 use frontier::{
     campaign::{Campaign, END, SIDES},
     network::{self, Delivery},
@@ -133,6 +135,7 @@ struct Desk {
     elapsed: f32,
     supply: bool,
     reports: bool,
+    summary: bool,
     history: usize,
     drag: Option<(Vec2, Vec2)>,
     note: String,
@@ -156,6 +159,7 @@ impl Desk {
             elapsed: 0.,
             supply: false,
             reports: false,
+            summary: false,
             history: 0,
             drag: None,
             note: String::new(),
@@ -175,6 +179,7 @@ impl Desk {
             .find(|u| u.side == game.player && u.strength > 0)
             .map(|u| u.id)
             .unwrap_or(game.player.index() * 2);
+        self.summary = game.hour == END;
         self.game = game;
         self.target = w.objective();
         self.elapsed = 0.;
@@ -211,6 +216,10 @@ impl Desk {
                 self.game.order(w, cpu, id, to).expect("legal plan");
             }
             self.game.tick(w);
+            if self.game.hour == END {
+                self.summary = true;
+                self.drag = None;
+            }
             if self.game.messages.len() > events {
                 self.notify(self.game.messages.last().unwrap().clone())
             }
@@ -291,6 +300,38 @@ fn on_map(m: Vec2) -> bool {
         && m.y < VIEW.y + VIEW.h
 }
 
+// The window camera already inverts Y for screen output. Keep logical
+// coordinates top-down, exactly as in the pointer transform.
+fn screen_camera(size: Vec2, s: f32) -> Camera2D {
+    Camera2D {
+        target: vec2(640., 360.),
+        zoom: vec2(2. * s / size.x, 2. * s / size.y),
+        ..Default::default()
+    }
+}
+
+fn campaign_frame(
+    w: &World,
+    a: &Atlas,
+    d: &mut Desk,
+    fonts: &Type,
+    paper: &Texture2D,
+    mouse: Vec2,
+) {
+    let modal = d.summary;
+    let hovered = if modal { None } else { d.pointer(a, mouse) };
+    let supply = d.game.forecast(w);
+    let preview = d.game.preview(w, d.game.player, d.unit, d.target).ok();
+    map::draw(w, a, d, fonts, paper, hovered, &supply, preview.as_ref());
+    let input = if modal { vec2(-1., -1.) } else { mouse };
+    panel::draw(w, d, fonts, input, hovered, &supply, preview.as_ref());
+    if modal {
+        summary::draw(w, d, fonts, mouse)
+    } else {
+        d.advance(w)
+    }
+}
+
 pub async fn run() {
     let w = World::kestrel().expect("validated scenario");
     let a = Atlas::new(&w);
@@ -298,6 +339,7 @@ pub async fn run() {
     let fonts = Type::load();
     let paper = map::paper();
     let mut screen = Vec2::ZERO;
+    let mut lesson: Option<tutorial::Lesson> = None;
     loop {
         let size = vec2(screen_width(), screen_height()).max(Vec2::ONE);
         let s = (size.x / 1280.).min(size.y / 720.);
@@ -308,37 +350,27 @@ pub async fn run() {
             screen = size;
         }
         clear_background(color(INK));
-        set_camera(&Camera2D::from_display_rect(Rect::new(
-            -offset.x / s,
-            -offset.y / s,
-            size.x / s,
-            size.y / s,
-        )));
+        set_camera(&screen_camera(size, s));
         if get_time() >= d.notice {
             d.switch = None
         }
-        let hovered = d.pointer(&a, mouse);
-        let supply = d.game.forecast(&w);
-        let preview = d.game.preview(&w, d.game.player, d.unit, d.target).ok();
-        map::draw(
-            &w,
-            &a,
-            &d,
-            &fonts,
-            &paper,
-            hovered,
-            &supply,
-            preview.as_ref(),
-        );
-        panel::draw(
-            &w,
-            &mut d,
-            &fonts,
-            mouse,
-            hovered,
-            &supply,
-            preview.as_ref(),
-        );
+        if let Some(session) = &mut lesson {
+            if session.draw(&w, &a, &fonts, &paper, mouse) {
+                lesson = None;
+                d.notify("Back to your campaign. Press Play to resume.");
+            }
+        } else {
+            let open = !d.summary
+                && (is_key_pressed(KeyCode::F1)
+                    || (tutorial::TAB.contains(mouse)
+                        && is_mouse_button_pressed(MouseButton::Left)));
+            if open {
+                d.speed = 0;
+                d.drag = None;
+                lesson = Some(tutorial::Lesson::new(&w));
+            }
+            campaign_frame(&w, &a, &mut d, &fonts, &paper, mouse);
+        }
         // Mask the overscan if the window isn't 16:9.
         let margin = offset / s;
         for r in [
@@ -351,7 +383,6 @@ pub async fn run() {
                 fill(r, INK)
             }
         }
-        d.advance(&w);
         set_default_camera();
         next_frame().await;
     }
@@ -360,6 +391,19 @@ pub async fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_top_matches_input_at_both_resolutions() {
+        use macroquad::camera::Camera as _;
+        for size in [vec2(1280., 720.), vec2(1920., 1080.), vec2(960., 540.)] {
+            let matrix = screen_camera(size, size.x / 1280.).matrix();
+            for point in [vec2(835., 35.), vec2(213., 398.), vec2(1100., 527.)] {
+                let ndc = matrix.transform_point3(point.extend(0.));
+                let px = vec2(1. + ndc.x, 1. - ndc.y) * size * 0.5;
+                assert!((px * 1280. / size.x - point).length() < 0.001);
+            }
+        }
+    }
+
     #[test]
     fn overlays_and_inspector_cannot_be_map_orders() {
         for p in [

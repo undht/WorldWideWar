@@ -55,6 +55,18 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
             d.speed = i;
         }
     }
+    button(&f.bold, m, tutorial::TAB, "Tutorial", false);
+    if d.game.hour == END
+        && button(
+            &f.bold,
+            m,
+            Rect::new(1090., 666., 166., 38.),
+            "View summary",
+            true,
+        )
+    {
+        d.summary = true;
+    }
     let reports = format!("Reports   {}", d.game.battles.len());
     if button(
         &f.bold,
