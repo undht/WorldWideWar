@@ -202,7 +202,42 @@ function Test-Map {
     }
     Save-View 'group-march'
     Write-Host 'Region passed. Shortage, recovery, research, joint orders and reload verified.'
-    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation and H72.'
+
+    Invoke-Click 1175 684 # Three Valleys (3-nation v5 campaign)
+    $save = Join-Path $outDir 'www-three-valleys-v5.json'
+    $tv = Read-Campaign
+    if ($tv.version -ne 5 -or $tv.scenario -cne 'Three Valleys' -or $tv.hour -ne 0) {
+        throw 'Wrong Three Valleys v5 start'
+    }
+    Save-View 'three-valleys-start'
+    Invoke-Click 838 684 # Diplomacy [D]
+    Save-View 'three-valleys-diplomacy'
+    Invoke-Click 610 255 # Propose alliance to Barrow
+    Invoke-Click 1106 78 # Close Diplomacy
+    Invoke-Click 645 34 # Play so AI Barrow responds
+    Start-Sleep -Milliseconds 1500
+    Invoke-Click 555 34 # Pause
+    $allied = Read-Campaign
+    if (@($allied.alliances.PSObject.Properties).Count -ne 1) {
+        throw 'AI Barrow did not ratify alliance'
+    }
+    Invoke-Click 838 684 # Diplomacy [D]
+    Invoke-Click 830 385 # Declare war on Corva
+    Invoke-Click 1106 78 # Close Diplomacy
+    $war = Read-Campaign
+    if (@($war.wars.PSObject.Properties).Count -ne 1) {
+        throw 'War declaration on Corva failed'
+    }
+    $v5Snapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35 # Restart
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $v5Snapshot) {
+        throw 'Three Valleys v5 reload changed the campaign'
+    }
+    Save-View 'three-valleys-war'
+    Write-Host 'Three Valleys passed. Alliance, AI response, war declaration and v5 reload verified.'
+    Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation, H72 and Three Valleys.'
 }
 
 Write-Host ([Environment]::OSVersion) ([Windows.Forms.Screen]::PrimaryScreen.Bounds)

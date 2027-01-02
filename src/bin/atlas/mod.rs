@@ -1,3 +1,4 @@
+mod diplomacy_panel;
 mod geometry;
 mod industry;
 mod map;
@@ -6,9 +7,11 @@ mod panel;
 mod profiling;
 mod staff;
 mod summary;
+mod theater_ui;
 mod tutorial;
 use frontier::{
     campaign::{Campaign, END, SIDES},
+    diplomacy::Theater,
     network::{self, Delivery},
     opponent::{self, Policy},
     world::{Country, ProvinceId as Id, World},
@@ -141,6 +144,7 @@ struct Desk {
     menu: Menu,
     terrain: bool,
     swap: bool,
+    enter_diplomacy: bool,
     regional: bool,
     game: Campaign,
     cam: Camera,
@@ -176,6 +180,7 @@ impl Desk {
             terrain: false,
             regional,
             swap: false,
+            enter_diplomacy: false,
             cam: Camera::new(VIEW),
             unit: 0,
             target: w.objective(),
@@ -367,10 +372,20 @@ pub async fn run() {
     let a = Atlas::new(&w);
     let region = World::regional().expect("validated regional map");
     let regional_atlas = Atlas::new(&region);
+    let theater = Theater::three_valleys().expect("validated three-country scenario");
+    let theater_sites: Vec<_> = theater
+        .provinces()
+        .iter()
+        .map(|p| (p.id, p.center))
+        .collect();
+    let theater_atlas = Atlas::from_sites(&theater_sites);
     let mut campaigns = [Desk::new(&w), Desk::new(&region)];
+    let mut diplo_desk = theater_ui::TheaterDesk::new(&theater);
     let mut active = usize::from(super::flag("--region"));
+    let mut in_diplomacy = super::flag("--diplomacy") || super::flag("--three-valleys");
     let mut profile = super::flag("--profile-map").then(profiling::Profile::new);
     if profile.is_some() {
+        in_diplomacy = false;
         campaigns[active].speed = 2;
     }
     let fonts = Type::load();
@@ -378,54 +393,82 @@ pub async fn run() {
     let mut screen = Vec2::ZERO;
     let mut lesson: Option<tutorial::Lesson> = None;
     loop {
-        let d = &mut campaigns[active];
-        let (world, atlas) = if active == 0 {
-            (&w, &a)
-        } else {
-            (&region, &regional_atlas)
-        };
-        if profile.is_some() && d.game.hour == END {
-            d.restart(world, d.game.player);
-            d.speed = 2;
-        }
         let size = vec2(screen_width(), screen_height()).max(Vec2::ONE);
         let s = (size.x / 1280.).min(size.y / 720.);
         let offset = (size - vec2(1280., 720.) * s) * 0.5;
         let mouse = (Vec2::from(mouse_position()) - offset) / s;
         if screen != size {
-            d.cam.resize(VIEW);
+            campaigns[active].cam.resize(VIEW);
+            diplo_desk.cam.resize(VIEW);
             screen = size;
         }
         clear_background(color(INK));
         set_camera(&screen_camera(size, s));
-        if get_time() >= d.notice {
-            d.switch = None
-        }
-        if let Some(session) = &mut lesson {
-            if session.draw(&w, &a, &fonts, &paper, mouse) {
-                lesson = None;
-                d.notify("Back to your campaign. Press Play to resume.");
+
+        if in_diplomacy {
+            if get_time() >= diplo_desk.notice {
+                diplo_desk.switch = None;
+            }
+            theater_ui::frame(
+                &theater,
+                &theater_atlas,
+                &mut diplo_desk,
+                &fonts,
+                &paper,
+                mouse,
+            );
+            if diplo_desk.exit_to_kestrel {
+                diplo_desk.exit_to_kestrel = false;
+                in_diplomacy = false;
+                campaigns[active].notify("Returned to Kestrel Crossing. Three Valleys is paused.");
             }
         } else {
-            let open = d.menu == Menu::None
-                && !d.summary
-                && (is_key_pressed(KeyCode::F1)
-                    || (tutorial::TAB.contains(mouse)
-                        && is_mouse_button_pressed(MouseButton::Left)));
-            if open {
-                d.speed = 0;
-                d.drag = None;
-                lesson = Some(tutorial::Lesson::new(&w));
+            let d = &mut campaigns[active];
+            let (world, atlas) = if active == 0 {
+                (&w, &a)
+            } else {
+                (&region, &regional_atlas)
+            };
+            if profile.is_some() && d.game.hour == END {
+                d.restart(world, d.game.player);
+                d.speed = 2;
             }
-            campaign_frame(world, atlas, d, &fonts, &paper, mouse);
-            if d.swap {
-                d.swap = false;
-                active = 1 - active;
-                campaigns[active].notify(if active == 1 {
-                    "Regional campaign. The local campaign is paused."
-                } else {
-                    "Local campaign. The regional campaign is paused."
-                });
+            if get_time() >= d.notice {
+                d.switch = None;
+            }
+            if let Some(session) = &mut lesson {
+                if session.draw(&w, &a, &fonts, &paper, mouse) {
+                    lesson = None;
+                    d.notify("Back to your campaign. Press Play to resume.");
+                }
+            } else {
+                let open = d.menu == Menu::None
+                    && !d.summary
+                    && (is_key_pressed(KeyCode::F1)
+                        || (tutorial::TAB.contains(mouse)
+                            && is_mouse_button_pressed(MouseButton::Left)));
+                if open {
+                    d.speed = 0;
+                    d.drag = None;
+                    lesson = Some(tutorial::Lesson::new(&w));
+                }
+                campaign_frame(world, atlas, d, &fonts, &paper, mouse);
+                if d.enter_diplomacy {
+                    d.enter_diplomacy = false;
+                    d.speed = 0;
+                    in_diplomacy = true;
+                    diplo_desk.notify(
+                        "Three Valleys (3 countries). Open Diplomacy [D] to ally, trade or fight.",
+                    );
+                } else if d.swap {
+                    d.swap = false;
+                    active = 1 - active;
+                    campaigns[active].notify(if active == 1 {
+                        "Regional campaign. The local campaign is paused."
+                    } else {
+                        "Local campaign. The regional campaign is paused."
+                    });
+                }
             }
         }
         // Mask the overscan if the window isn't 16:9.

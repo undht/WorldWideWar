@@ -1,62 +1,37 @@
-# Kestrel Crossing · Step 17
+# WorldWideWar · Step 18 (Linux verified · Windows CI pending)
 
-Start a fresh local campaign with `cargo run --locked --release` or add ` -- --region` for the larger map. Select a brigade and province, press **P**, then choose **Hold reserve** or **Auto reserve**. [Front orders](docs/operations.md) explains deployment and the [weather guide](docs/logistics17.md) covers capacity, alternate supply routes and encirclement.
+Launch **Kestrel Crossing** with `cargo run --locked --release`, append `-- --region` for the 111-province map, or click **Three Valleys** (hotkey **D**) / run `cargo run --locked --release -- --diplomacy` for the three-country campaign. See [Three Valleys guide](docs/diplomacy.md) for politics, trade, alliances, occupation vs. legal ownership and peace terms, and [save rules](docs/step03.md) for `v1`–`v5` coexistence and tick order.
 
-### Verified behavior at `f250856`
+### Step 18 implemented and verified on Linux (`x86_64-linux`, Intel Xeon @ 2.00 GHz)
 
-- In the [Reed Junction exercise](docs/relief.md), Adaptive restored the 1st Rifles' supply route by H8 in all 24 seeds. It issued one relief order per run. Fixed restored none by H8. In the separate moving-reserve case, Adaptive redirected an existing march once at H4, then held that course until recapture at H13. Overall campaign balance remains unmeasured under v4.
-- The 1280 × 720 Linux desktop test exercised holding, committing, stopping and automatically deploying a reserve, a captured depot, the forecast, end-of-campaign attrition and restoring a paused plan. A real Step 16 regional save round-tripped unchanged. Restarting created a separate v4 save that preserved the new plan. See [save rules](docs/step03.md).
-- Linux passed `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (80 tests), `cargo test --locked --no-default-features` (70 tests) and `cargo build --locked --release`. The two [explicit release workloads](docs/region.md) passed, including a 348-hop route on the 25,000-node graph.
+- **18A–18B** · Added data-driven multi-country scenario [Three Valleys](scenarios/three_valleys.json) (`Alder`, `Barrow`, `Corva`; 15 provinces, depots, rail links, 6 brigades) and `frontier::diplomacy` (`CountryId`, `UnitId`, `AllianceId`, `WarId`, `OfferId`, `AgreementId`, `ProposalId`, `Theater`, `DiplomaticCampaign`, `version: 5`). Legal ownership (`owners`), current occupation (`controllers`), alliance membership, war participation (`leader_attacker`/`leader_defender`), formation ownership and static scenario defaults are kept distinct. All `v1`–`v4` formats, Kestrel scenarios and save slots remain unchanged.
+- **18C–18D** · Implemented Political Capital (`+1/h` while holding own depot, cap `60`), `WarEconomy` (8 PC, `+1` factory, `+2` rifles/kits), `RequisitionSupplies` (4 PC, `+40` supply, `+2` steel/cloth, 6h cooldown), embargoes (2 PC), recurring hourly trade offers/agreements with route checks and strict global conservation, simultaneous action resolution (`apply_simultaneous`), neutral territory restrictions, allied movement/supply access, coalition combat (order-independent, liberation restores legal owner, occupation updates `controllers` without mutating `owners`), occupation vs. ownership production (50% resources and 0 recruits on occupied land), captured-depot disruption, atomic peace treaty validation (rejects contradictory, duplicate, conflicting-claim, neutral, stale or repeated settlements; relocates transferred depots; displaces illegal units; enforces truce) and visible-information legal-order AI (`src/diplomacy/ai.rs`).
+- **18E** · Added the discoverable **Three Valleys [D]** entry button on Kestrel and full multi-country desktop view (`src/bin/atlas/theater_ui.rs`, `diplomacy_panel.rs`) with inset occupation overlays (`[OCC X]`), owner-vs-controller inspector, Relations & Politics, Trade composer, interactive Peace Conference, N-country Industry/Staff/Reports/Summary panels and `www-three-valleys-v5.json` save/load. Verified end-to-end at 1280 × 720 under Xvfb with software OpenGL (Kestrel -> Three Valleys -> AI Barrow ratifies alliance & trade -> war on Corva -> coalition occupation -> Restart + Load byte-identical save -> Peace Conference transfer ratified by AI Corva -> borders & displaced units settled) and visually inspected rendered screenshots.
+- **18F** · Extended [tests/exchange.rs](tests/exchange.rs) with `diplomacy-v5.json` / `diplomacy-v5-trace.json` (H0–H72 replay, H26 reload during active occupation through H30 transfer and H45 three-country alliance, tampered legal-ownership rejection). Extended [tools/playtest.ps1](tools/playtest.ps1) with Three Valleys checks for Windows Desktop CI.
 
-[Native CI](https://github.com/undht/WorldWideWar/actions/runs/53297989451) passed on Windows and Linux. Both directions of the exchange matched all four formats from H0 through H72, including reload at H26. The v4 check rejected an edited isolation count. The 25,000-node route search took 7.53 ms on Linux and 8.94 ms on Windows.
+### Measured Linux verification commands & results
 
-[Desktop CI](https://github.com/undht/WorldWideWar/actions/runs/53297989437) verified manual and automatic orders, restart, reload, tutorial and factory controls on Windows. The [6× timing method](docs/region.md) measured 300 frames and 100 layer clicks per map with software OpenGL at 960 × 540.
+- `cargo fmt --check` — pass
+- `cargo clippy --locked --all-targets -- -D warnings` — pass
+- `cargo test --locked` — **91 passed**, 0 failed, 2 ignored (`stress_25000`, `profile_picking`)
+- `cargo test --locked --no-default-features` — **81 passed**, 0 failed, 1 ignored (`stress_25000`)
+- `KESTREL_EXCHANGE=export cargo test --locked --no-default-features --test exchange -- --nocapture` — all 4 exchange tests (`v1`, `v2`, `v3`, `v4`, `v5`) passed locally (`linux -> linux`)
+- `cargo build --locked --release` — pass
+- `cargo run --locked --release --no-default-features --bin bench` (seed 4, warmup 576, samples 4608): Kestrel batch=1 p50 `51.00 ns/tick`, p99 `138.00 ns/tick`; batch=512 p50 `25.68 ns/tick`, p99 `390.68 ns/tick`; Synthetic 25,000-node BFS p50 `201580.00 ns/tick`, p99 `268823.00 ns/tick`
+- `cargo test --release --locked --no-default-features --test region stress_25000 -- --ignored --nocapture` — 348 hops, 696 simulated hours, route search `28.45 ms`
+- `cargo test --release --locked --bin desktop profile_picking -- --ignored --nocapture` — 12 cells (2363 tris): 1× `18.68 ms`, 4× `16.04 ms` per 10,000 lookups; 111 cells (6876 tris): 1× `7.32 ms`, 4× `3.32 ms`
+- `KESTREL_XVFB=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a python3 tools/map_timing.py target/release/desktop` (960 × 540 software GL, 300 frames, 100 clicks): local frame p99 `38.64 ms`, click p99 `103.96 ms`; regional frame p99 `49.30 ms`, click p99 `124.73 ms`
 
-| Platform | Frame p99, 12 provinces | Frame p99, 111 provinces | Click p99, 12 provinces | Click p99, 111 provinces |
-|---|---:|---:|---:|---:|
-| Linux | 17.31 ms | 21.44 ms | 45.56 ms | 54.93 ms |
-| Windows | 43.04 ms | 54.11 ms | 123.12 ms | 154.98 ms |
+### Platform gaps and open checks
 
-Hardware GPU and physical display latency remain unmeasured. Desktop tests do not establish the five-minute usability target from Step 13.
+- **Windows CI pending** · Native Windows build, Windows ↔ Linux bidirectional `v1`–`v5` save exchange (`.github/workflows/build.yml`) and Windows Desktop playtest (`.github/workflows/playtest.yml` including updated `tools/playtest.ps1`) have not yet been run on this revision. Keep Step 18 open in [ROADMAP.md](ROADMAP.md) until both Windows and Linux CI pass on the pushed commit.
+- **Unmeasured** · Hardware GPU rendering, physical display latency, overall v4/v5 AI balance across broad seed suites, and Step 13 first-time human player five-minute observation ([docs/step13.md](docs/step13.md)) remain open.
 
-**Next engineering step** · Step 18 covers politics, trade, diplomacy, occupation and peace. Begin with a test that tracks ownership and control as three countries form an alliance, fight and settle territory.
+**Next exact action** · Push this commit to `origin/main` (when authorized), monitor `.github/workflows/build.yml` (Windows ↔ Linux `v1`–`v5` exchange) and `.github/workflows/playtest.yml` (Windows desktop playtest + screenshots), verify both pass, then mark Step 18 complete in [ROADMAP.md](ROADMAP.md) before starting Step 19 (air missions, naval routes, convoys and amphibious operations).
 
-## Steps 14–16
+## Earlier verified milestones
 
-Run `cargo run --locked --release` for the local map or append ` -- --region` for the regional campaign. Switching campaigns pauses play. Each has a separate save slot. See [save rules and exchange](docs/step03.md) for v2 compatibility and v3 replay order.
-
-- **14** · The [region](docs/region.md) adds 99 provinces to the original 12. Zoom changes which labels, capacities and unit stacks appear. Front, Supply and Terrain are available on both maps. The 25,000-node test exercises the routing graph only.
-- **15** · [Industry](docs/industry.md) tracks steel, cloth, manpower, two production queues and replacements. On the 1280 × 720 Linux release build, assigning all four factories to rifles stopped both replacements at H1. The panel identified the empty kit queue. Restoring two kit factories supplied both replacements at H2.
-- **16** · [Staff office](docs/staff.md) adds a research slot, doctrine, per-brigade design and linked commands. In the seed 5 regression, radios gave Alder three extra attack power and changed the H7 outcome at Stonecut from defeat to capture after reload. A group can switch to the shorter railway when it reopens at H30. If one brigade would miss H72 the entire order is refused.
-
-### Verification at `3c8f614`
-
-Linux passed `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (60 tests), `cargo test --locked --no-default-features` (50 tests) and `cargo build --locked --release`. Both explicit [release workloads](docs/region.md) passed. The Linux desktop test saved a linked order with research and production choices, restarted and verified byte-identical save data after loading.
-
-[Native CI](https://github.com/undht/WorldWideWar/actions/runs/53296064591) passed both test suites, release builds, the routing workload and the Windows ↔ Linux exchanges for v1, v2 and v3. Each direction matched H0–H72, reloaded at H26 and rejected edited save data.
-
-[Desktop CI](https://github.com/undht/WorldWideWar/actions/runs/53296064620) passed the Windows gameplay checks and both 6× timing runs. The 960 × 540 Windows test repeated the shortage drill, recovered production after a reload and advanced research. Moving from 12 to 111 provinces raised frame p99 from 20.07 to 25.23 ms on Linux and from 50.70 to 61.80 ms on Windows. Click p99 rose from 53.55 to 74.42 ms and from 139.58 to 179.97 ms respectively. Both used software rendering. Hardware GPU performance remains unmeasured.
-
-## Step 13 implemented · first-time player observation pending
-
-The default game is the province campaign. Run `cargo run --locked --release` and open **Tutorial** or press **F1**. The supply drill and H72 summary are in `src/bin/atlas/tutorial.rs` and `summary.rs`. No save migration is needed. The map at `3f99b2c` was retained and its screen orientation corrected.
-
-At `ccc5675`, Linux passed `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (41 tests) and `cargo build --locked --release`. A developer checked the drill, save isolation and debrief at 1280 × 720 and the map at 1920 × 1080. The Windows playtest now exercises the drill and H72 flow.
-
-Next record a first-time player's result using the [five-minute protocol](docs/step13.md). The developer test cannot establish this usability target.
-
-## Steps 06–12
-
-- [Native CI](https://github.com/undht/WorldWideWar/actions/runs/53158665035) passed Windows and Linux test suites, release builds, benchmarks and both directions of the save exchange.
-- [Windows playtest](https://github.com/undht/WorldWideWar/actions/runs/53158665046) passed classic and map flows, including orders, side changes, restart and reload. These scripted checks cannot establish whether a new player understands the interface.
-- [Movement and supply](docs/network.md) and [opponent trials](docs/opponent.md) document the rules. Adaptive won 25/40, split 5/20 as Alder and 20/20 as Veyra. The starting positions favor Veyra.
-
-## Completed through Step 05
-
-- **01** · [Regression trace](tests/kestrel.rs). Seed 4, two route changes and the eight-hour rail closure yield 48–24 points after 72 hours. Replaying a save from H26 and restarting from the seed preserve the final state.
-- **02** · [Desktop playtest](docs/step02.md). Fixed the moving arrival label and outdated closure notice. Checked Linux and native Windows with software graphics. The Windows taskbar covered the bottom margin on the small test display. Hardware rendering and high-DPI behavior remain unverified.
-- **03** · [Save exchange](docs/step03.md). Both native jobs matched all 73 states and rejected a modified score in [CI](https://github.com/undht/WorldWideWar/actions/runs/53155082444).
-- **04** · [Headless timings](docs/step04.md). Keep full-game ticks separate from synthetic graph searches. Compare multiple runs on equivalent hosts. At 0e70860 the benchmark reports samples below clock resolution explicitly.
-- **05** · [Kestrel graph](scenarios/kestrel.json). The two original corridors are validated independently of legacy combat and save data. The desktop still draws a schematic. Graph-based movement and supply come later.
-
-Local checks at 0e70860 passed with `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (16 tests), `cargo build --locked --release` and `cargo run --locked --release --no-default-features --bin bench`. CI builds both native clients and runs the exchange on pushes. The Windows playtest is separately dispatchable.
+- **Step 17** (`f250856` / `f48ea98`) · Front plans, reserves, encirclement, attrition, six-hour weather and AI relief (24/24 seeds in [Reed Junction](docs/relief.md)). Passed [Native CI](https://github.com/undht/WorldWideWar/actions/runs/53297989451) and [Desktop CI](https://github.com/undht/WorldWideWar/actions/runs/53297989437).
+- **Steps 14–16** (`3c8f614`) · 111-province regional map, [industry queues](docs/industry.md), [staff office](docs/staff.md) and linked orders.
+- **Step 13** (`ccc5675`) · F1 tutorial and H72 debrief implemented; genuine first-time player observation still pending.
+- **Steps 01–12** · Classic Kestrel (`v1`), province campaign (`v2`), Windows/Linux exchange, routing/supply graph, simultaneous combat and adaptive opponent.

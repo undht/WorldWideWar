@@ -120,10 +120,14 @@ impl Default for Industry {
 
 impl Industry {
     pub fn apply(&mut self, order: IndustryOrder) -> Result<(), String> {
+        self.apply_with_limit(order, FACTORIES)
+    }
+
+    pub fn apply_with_limit(&mut self, order: IndustryOrder, factories: u8) -> Result<(), String> {
         match order {
             IndustryOrder::AllocateRifles(count) => {
-                if count > FACTORIES {
-                    return Err(format!("Only {FACTORIES} factories available"));
+                if count > factories {
+                    return Err(format!("Only {factories} factories available"));
                 }
                 self.rifle_factories = count;
             }
@@ -133,14 +137,18 @@ impl Industry {
     }
 
     pub fn factories(&self, product: Product) -> u8 {
+        self.factories_with_limit(product, FACTORIES)
+    }
+
+    pub fn factories_with_limit(&self, product: Product, factories: u8) -> u8 {
         match product {
-            Product::Rifles => self.rifle_factories,
-            Product::Kits => FACTORIES - self.rifle_factories,
+            Product::Rifles => self.rifle_factories.min(factories),
+            Product::Kits => factories.saturating_sub(self.rifle_factories),
         }
     }
 
-    fn produce(&mut self, product: Product) {
-        let count = u32::from(self.factories(product)).min(self.steel);
+    fn produce_with_limit(&mut self, product: Product, factories: u8) {
+        let count = u32::from(self.factories_with_limit(product, factories)).min(self.steel);
         match product {
             Product::Rifles => {
                 self.steel -= count;
@@ -157,7 +165,7 @@ impl Industry {
         }
     }
 
-    fn bottleneck(&self) -> Option<Shortage> {
+    fn bottleneck_with_limit(&self, factories: u8) -> Option<Shortage> {
         if self.manpower == 0 {
             return Some(Shortage::Manpower);
         }
@@ -168,7 +176,7 @@ impl Industry {
         } else {
             return None;
         };
-        let assigned = self.factories(product);
+        let assigned = self.factories_with_limit(product, factories);
         Some(if assigned == 0 {
             Shortage::Unstaffed(product)
         } else if built == u32::from(assigned) {
@@ -178,6 +186,56 @@ impl Industry {
         } else {
             Shortage::Steel(product)
         })
+    }
+
+    /// Run one production and replacement shift for an arbitrary country with
+    /// caller-computed resource yields and a dynamic factory limit.
+    /// `wounded` entries are `(unit_id, supply_received, strength_mut)`.
+    pub fn tick_custom(
+        &mut self,
+        factories: u8,
+        steel_yield: u32,
+        cloth_yield: u32,
+        recruits_yield: u32,
+        mut wounded: Vec<(u32, u32, &mut u32)>,
+    ) {
+        self.last = Shift {
+            steel: steel_yield,
+            cloth: cloth_yield,
+            recruits: recruits_yield,
+            ..Shift::default()
+        };
+        self.steel += steel_yield;
+        self.cloth += cloth_yield;
+        self.manpower += recruits_yield;
+
+        self.produce_with_limit(self.priority, factories);
+        self.produce_with_limit(
+            match self.priority {
+                Product::Rifles => Product::Kits,
+                Product::Kits => Product::Rifles,
+            },
+            factories,
+        );
+
+        wounded.sort_unstable_by_key(|(id, _, strength)| (**strength, *id));
+        self.last.requested = wounded.len() as u32;
+        for (_, supply, strength) in wounded {
+            if supply < DEMAND {
+                self.last.shortage.get_or_insert(Shortage::Supply);
+                continue;
+            }
+            if let Some(reason) = self.bottleneck_with_limit(factories) {
+                self.last.shortage = Some(reason);
+                break;
+            }
+            self.rifles -= 1;
+            self.kits -= 1;
+            self.manpower -= 1;
+            *strength += 1;
+            self.last.replaced += 1;
+        }
+        self.total_replaced += self.last.replaced;
     }
 
     pub fn tick(
@@ -209,11 +267,14 @@ impl Industry {
         self.cloth += self.last.cloth;
         self.manpower += self.last.recruits;
 
-        self.produce(self.priority);
-        self.produce(match self.priority {
-            Product::Rifles => Product::Kits,
-            Product::Kits => Product::Rifles,
-        });
+        self.produce_with_limit(self.priority, FACTORIES);
+        self.produce_with_limit(
+            match self.priority {
+                Product::Rifles => Product::Kits,
+                Product::Kits => Product::Rifles,
+            },
+            FACTORIES,
+        );
 
         // Sort temporary references, never the campaign's formation storage.
         let mut wounded: Vec<_> = units
@@ -227,7 +288,7 @@ impl Industry {
                 self.last.shortage.get_or_insert(Shortage::Supply);
                 continue;
             }
-            if let Some(reason) = self.bottleneck() {
+            if let Some(reason) = self.bottleneck_with_limit(FACTORIES) {
                 self.last.shortage = Some(reason);
                 break;
             }

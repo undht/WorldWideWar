@@ -93,21 +93,26 @@ pub struct Cell {
 
 impl Atlas {
     pub fn new(world: &World) -> Self {
-        let sites: Vec<_> = world
-            .provinces()
+        let points: Vec<_> = world.provinces().iter().map(|p| (p.id, p.center)).collect();
+        Self::from_sites(&points)
+    }
+
+    pub fn from_sites(points: &[(ProvinceId, [u32; 2])]) -> Self {
+        let compact = points.len() <= 20;
+        let ids: Vec<ProvinceId> = points.iter().map(|&(id, _)| id).collect();
+        let sites: Vec<_> = points
             .iter()
-            .map(|province| {
-                let [x, y] = province.center;
-                if world.provinces().len() <= 12 {
+            .map(|&(id, [x, y])| {
+                if compact {
                     return vec2(90. + 68. * x as f32, 112. + 46. * y as f32);
                 }
                 // Vary the new survey points only. Keep the two original
                 // corridors easy to trace when switching theaters.
                 let anchor = vec2(86. + 69. * x as f32, 86. + 53.5 * y as f32);
-                if province.id.0 < 1000 {
+                if id.0 < 1000 {
                     return anchor;
                 }
-                let bits = province.id.0.wrapping_mul(2_654_435_761);
+                let bits = id.0.wrapping_mul(2_654_435_761);
                 anchor
                     + vec2(
                         ((bits >> 16) % 29) as f32 - 14.,
@@ -116,19 +121,18 @@ impl Atlas {
             })
             .collect();
 
-        let cells = world
-            .provinces()
+        let cells = ids
             .iter()
             .zip(&sites)
-            .map(|(province, &center)| {
-                let (border, boundaries) = outline(center, &sites, world);
+            .map(|(&id, &center)| {
+                let (border, boundaries) = outline(center, &sites, &ids);
                 let triangles = edges(&border).map(|(a, b)| [center, a, b]).collect();
                 let min = border.iter().copied().fold(center, Vec2::min) - Vec2::splat(0.002);
                 let max = border.iter().copied().fold(center, Vec2::max) + Vec2::splat(0.002);
                 Cell {
                     boundaries,
                     bounds: Rect::new(min.x, min.y, max.x - min.x, max.y - min.y),
-                    id: province.id,
+                    id,
                     center,
                     border,
                     triangles,
@@ -177,7 +181,7 @@ fn perimeter(a: Vec2, b: Vec2) -> bool {
     (a.x == b.x && (a.x == MIN.x || a.x == MAX.x)) || (a.y == b.y && (a.y == MIN.y || a.y == MAX.y))
 }
 
-fn outline(center: Vec2, sites: &[Vec2], world: &World) -> (Vec<Vec2>, Vec<Boundary>) {
+fn outline(center: Vec2, sites: &[Vec2], ids: &[ProvinceId]) -> (Vec<Vec2>, Vec<Boundary>) {
     let mut boundaries = Vec::new();
     let polygon = voronoi(center, sites);
     let mut border = vec![];
@@ -205,7 +209,7 @@ fn outline(center: Vec2, sites: &[Vec2], world: &World) -> (Vec<Vec2>, Vec<Bound
             border[start..].reverse();
         }
         boundaries.push(Boundary {
-            other: world.provinces()[index].id,
+            other: ids[index],
             segments: start..border.len(),
         });
     }
@@ -353,6 +357,13 @@ mod tests {
         for world in [World::kestrel().unwrap(), World::regional().unwrap()] {
             check_edges(&Atlas::new(&world));
         }
+        let theater = frontier::diplomacy::Theater::three_valleys().unwrap();
+        let sites: Vec<_> = theater
+            .provinces()
+            .iter()
+            .map(|p| (p.id, p.center))
+            .collect();
+        check_edges(&Atlas::from_sites(&sites));
     }
 
     fn check_edges(atlas: &Atlas) {

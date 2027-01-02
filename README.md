@@ -15,8 +15,9 @@ Open **Tutorial** or press **F1** to practice solving a supply shortage without 
 - Open [Industry](docs/industry.md) to shift factories between rifles and field kits. If replacements fall short, check the last shift for the cause.
 - Open [Staff office](docs/staff.md) to research an upgrade, choose doctrine, equip each brigade and link their orders. Close the office and press Play to advance research.
 - Select a lead brigade and target, then press **P** for [Front orders](docs/operations.md). Hold or automatically deploy the other brigade as a reserve. Check the [weather forecast](docs/logistics17.md) and reclaim missing supply links before encirclement causes losses.
+- Click **Three Valleys** or press **D** (or launch with `cargo run --locked --release -- --diplomacy`) for the three-country [diplomacy, trade, politics, occupation and peace campaign](docs/diplomacy.md) with Alder, Barrow and Corva.
 
-New map campaigns save to `www-kestrel-map-v4.json` or `www-kestrel-region-v4.json` in your home directory. Each map loads its newest available format. If the v4 file is absent, Load looks for v3 and then v2. Earlier campaigns keep their own rules and save slot. Choose **Restart** to use the new systems. For the original two-route scenario with its own v1 save, run `cargo run --locked --release -- --classic`.
+New map campaigns save to `www-kestrel-map-v4.json`, `www-kestrel-region-v4.json` or `www-three-valleys-v5.json` in your home directory. Each Kestrel map loads its newest available format. If the v4 file is absent, Load looks for v3 and then v2. Earlier campaigns keep their own rules and save slot. Choose **Restart** to use the new systems. For the original two-route scenario with its own v1 save, run `cargo run --locked --release -- --classic`.
 
 ## Development and verification
 

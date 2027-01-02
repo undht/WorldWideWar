@@ -316,3 +316,171 @@ fn exchange_map(
     println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
     saved
 }
+
+fn step_diplomacy(
+    theater: &frontier::diplomacy::Theater,
+    game: &mut frontier::diplomacy::DiplomaticCampaign,
+) {
+    use frontier::diplomacy::{
+        CountryId, DiplomacyAction::*, PolicyKind, TerritoryTerm, TradeGood, UnitId,
+    };
+    const ALDER: CountryId = CountryId(1);
+    const BARROW: CountryId = CountryId(2);
+    const CORVA: CountryId = CountryId(3);
+    const REDVALE: ProvinceId = ProvinceId(340);
+
+    match game.hour {
+        0 => {
+            game.apply(theater, ALDER, ProposeAlliance { target: BARROW })
+                .unwrap();
+            let prop = game.alliance_proposals[0].id;
+            game.apply(theater, BARROW, AcceptAlliance { proposal: prop })
+                .unwrap();
+            game.apply(
+                theater,
+                BARROW,
+                ProposeTrade {
+                    to: CORVA,
+                    give_good: TradeGood::Cloth,
+                    give_amount: 1,
+                    want_good: TradeGood::Steel,
+                    want_amount: 1,
+                },
+            )
+            .unwrap();
+            let offer = game.trade_offers[0].id;
+            game.apply(theater, CORVA, AcceptTrade { offer }).unwrap();
+            // War cancels the Barrow-Corva trade and brings ally Barrow against Corva.
+            game.apply(theater, ALDER, DeclareWar { target: CORVA })
+                .unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                Move {
+                    unit: UnitId(10),
+                    target: REDVALE,
+                },
+            )
+            .unwrap();
+            game.apply(
+                theater,
+                BARROW,
+                Move {
+                    unit: UnitId(21),
+                    target: REDVALE,
+                },
+            )
+            .unwrap();
+        }
+        4 => {
+            game.apply(theater, ALDER, EnactPolicy(PolicyKind::WarEconomy))
+                .unwrap();
+        }
+        30 => {
+            let war = *game.wars.keys().next().unwrap();
+            game.apply(
+                theater,
+                ALDER,
+                ProposePeace {
+                    war,
+                    to: CORVA,
+                    terms: vec![TerritoryTerm::Transfer {
+                        province: REDVALE,
+                        to: ALDER,
+                    }],
+                    truce_hours: 12,
+                },
+            )
+            .unwrap();
+            let prop = game.peace_proposals[0].id;
+            game.apply(theater, CORVA, AcceptPeace { proposal: prop })
+                .unwrap();
+        }
+        45 => {
+            // After peace, all three countries join one alliance.
+            game.apply(theater, ALDER, ProposeAlliance { target: CORVA })
+                .unwrap();
+            let prop = game.alliance_proposals[0].id;
+            game.apply(theater, CORVA, AcceptAlliance { proposal: prop })
+                .unwrap();
+        }
+        _ => {}
+    }
+    game.tick(theater);
+}
+
+#[test]
+fn diplomacy_occupation_and_peace_exchange() {
+    use frontier::diplomacy::{CountryId, DiplomaticCampaign, Theater};
+    const ALDER: CountryId = CountryId(1);
+    const BARROW: CountryId = CountryId(2);
+    const CORVA: CountryId = CountryId(3);
+    const REDVALE: ProvinceId = ProvinceId(340);
+
+    let theater = Theater::three_valleys().unwrap();
+    let mut game = DiplomaticCampaign::new(&theater, SEED, ALDER);
+    let label = "diplomacy-v5";
+    let dir = Path::new("target/exchange");
+    let save_path = dir.join(format!("{label}.json"));
+    let trace_path = dir.join(format!("{label}-trace.json"));
+
+    let mut states = vec![game.encode()];
+    for _ in 0..HOURS {
+        step_diplomacy(&theater, &mut game);
+        states.push(game.encode());
+    }
+    assert!(!game.battles.is_empty());
+    assert_eq!(game.owner(REDVALE), ALDER);
+    assert_eq!(game.controller(REDVALE), Some(ALDER));
+    assert!(game.are_allied(ALDER, BARROW) && game.are_allied(ALDER, CORVA));
+    assert_eq!(game.alliances.len(), 1);
+    assert!(game.wars.is_empty());
+
+    let (source, save) = match env::var("KESTREL_EXCHANGE") {
+        Ok(mode) if mode == "verify" => {
+            let (producer, recorded): (String, Vec<String>) =
+                serde_json::from_slice(&fs::read(trace_path).unwrap()).unwrap();
+            assert_eq!(producer, foreign_os());
+            assert_eq!(recorded.len(), states.len());
+            for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
+                assert_eq!(*local, foreign, "{label} replay differs at H{hour}");
+            }
+            (foreign_os(), fs::read_to_string(save_path).unwrap())
+        }
+        Ok(mode) if mode == "export" => {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&save_path, &states[SAVE_AT]).unwrap();
+            fs::write(trace_path, serde_json::to_vec(&(OS, &states)).unwrap()).unwrap();
+            (OS, fs::read_to_string(save_path).unwrap())
+        }
+        Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
+        other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
+    };
+    assert_eq!(save, states[SAVE_AT], "{label} H26 save mismatch");
+    let mut saved = DiplomaticCampaign::load(&theater, &save).expect("H26 v5 save rejected");
+    // H26 is captured during active occupation: Corva still owns Redvale while Alder occupies it.
+    assert_eq!(saved.owner(REDVALE), CORVA);
+    assert_eq!(saved.controller(REDVALE), Some(ALDER));
+    assert_eq!(saved.wars.len(), 1);
+    assert!(saved.country_state(ALDER).unwrap().war_economy);
+
+    let mut resumed = saved.clone();
+    for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
+        if hour > SAVE_AT {
+            step_diplomacy(&theater, &mut resumed);
+        }
+        assert_eq!(
+            &resumed.encode(),
+            expected,
+            "{label} reload differs at H{hour}"
+        );
+    }
+    println!("{source} -> {OS}: {label} replay H0–H72 and reload H26–H72 checked");
+
+    // Tampered legal ownership at H26 must be rejected.
+    saved.owners.insert(REDVALE, ALDER);
+    assert!(
+        DiplomaticCampaign::load(&theater, &saved.encode()).is_none(),
+        "accepted edited v5 legal ownership"
+    );
+}

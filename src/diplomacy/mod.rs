@@ -1,0 +1,432 @@
+//! Multi-country politics, trade, diplomacy, occupation and peace (v5).
+//! Coexists alongside v1 classic and v2–v4 two-country Kestrel campaigns.
+mod actions;
+pub mod ai;
+mod scenario;
+mod sim;
+
+pub use actions::{
+    Alliance, AllianceProposal, DiplomacyAction, DiplomacyBattle, PeaceProposal, PolicyKind,
+    RecordedAction, TerritoryTerm, TradeAgreement, TradeGood, TradeOffer, Treaty, Truce, War,
+};
+pub use scenario::{
+    AgreementId, AllianceId, CountryId, CountrySpec, OfferId, ProposalId, Theater, TheaterProvince,
+    UnitId, UnitSpec, WarId,
+};
+
+use crate::{
+    industry::Industry,
+    network::Delivery,
+    staff::{Doctrine, Kit, Technology},
+    world::ProvinceId,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const VERSION: u8 = 5;
+pub const END: u32 = 72;
+pub const POLITICAL_CAP: u32 = 60;
+pub const ALLIANCE_COST: u32 = 3;
+pub const LEAVE_ALLIANCE_COST: u32 = 3;
+pub const WAR_COST: u32 = 4;
+pub const EMBARGO_COST: u32 = 2;
+pub const WAR_ECONOMY_COST: u32 = 8;
+pub const REQUISITION_COST: u32 = 4;
+pub const REQUISITION_COOLDOWN: u32 = 6;
+pub const DEFAULT_TRUCE_HOURS: u32 = 12;
+
+/// Generalized per-country staff state with no fixed brigade count.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TheaterStaff {
+    pub doctrine: Doctrine,
+    pub designs: BTreeMap<UnitId, Kit>,
+    pub research: Option<Technology>,
+    pub progress: u32,
+}
+
+impl TheaterStaff {
+    pub fn tick(&mut self) {
+        if let Some(tech) = self.research {
+            self.progress = (self.progress + 1).min(tech.duration());
+        }
+    }
+
+    pub fn bonus(&self, unit: UnitId, holding: bool) -> u32 {
+        let kit = self.designs.get(&unit).copied().unwrap_or_default();
+        let doctrine = match self.doctrine {
+            Doctrine::Balanced => 1,
+            Doctrine::Maneuver => 2 * u32::from(!holding),
+            Doctrine::Entrench => 2 * u32::from(holding),
+        };
+        let equipment = match kit {
+            Kit::Rifles => 1,
+            Kit::Assault => 2 * u32::from(!holding),
+            Kit::Sappers => 2 * u32::from(holding),
+        };
+        let technology = match self.research.filter(|t| self.progress == t.duration()) {
+            Some(Technology::Radios) if !holding => 3,
+            Some(Technology::Works) if holding => 4,
+            _ => 0,
+        };
+        doctrine + equipment + technology
+    }
+}
+
+/// Dynamic economic, political, staff and logistics state for one country.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountryState {
+    pub depot: ProvinceId,
+    pub stock: u32,
+    pub political: u32,
+    pub factories: u8,
+    pub war_economy: bool,
+    pub requisition_cooldown: u32,
+    pub industry: Industry,
+    pub staff: TheaterStaff,
+    pub losses: u32,
+    pub attrition: u32,
+    pub shortages: u32,
+    pub changes: u32,
+}
+
+/// Dynamic formation state owned by a specific country.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TheaterUnit {
+    pub id: UnitId,
+    pub owner: CountryId,
+    pub at: ProvinceId,
+    pub path: Vec<ProvinceId>,
+    pub remaining: u32,
+    pub strength: u32,
+    pub supply: Delivery,
+    pub isolated: u32,
+}
+
+impl TheaterUnit {
+    pub(crate) fn stop(&mut self) {
+        self.path.clear();
+        self.remaining = 0;
+    }
+
+    pub fn power(&self, holding: bool) -> u32 {
+        if self.strength == 0 {
+            return 0;
+        }
+        self.strength.div_ceil(10) + 3 * self.supply.received + 2 * u32::from(holding)
+    }
+}
+
+/// Canonical v5 multi-country campaign state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiplomaticCampaign {
+    pub version: u8,
+    pub scenario: String,
+    pub player: CountryId,
+    pub seed: u32,
+    pub hour: u32,
+    /// Dynamic legal ownership per province (changes only via peace treaties).
+    pub owners: BTreeMap<ProvinceId, CountryId>,
+    /// Dynamic military occupation/control per province (`None` = contested).
+    pub controllers: BTreeMap<ProvinceId, Option<CountryId>>,
+    pub countries: BTreeMap<CountryId, CountryState>,
+    pub units: Vec<TheaterUnit>,
+    pub alliances: BTreeMap<AllianceId, Alliance>,
+    pub wars: BTreeMap<WarId, War>,
+    /// Active post-war truces stored in canonical `(a < b)` sorted order.
+    pub truces: Vec<Truce>,
+    /// Directed embargoes `(imposer, target)`.
+    pub embargoes: BTreeSet<(CountryId, CountryId)>,
+    pub alliance_proposals: Vec<AllianceProposal>,
+    pub trade_offers: Vec<TradeOffer>,
+    pub trade_agreements: Vec<TradeAgreement>,
+    pub peace_proposals: Vec<PeaceProposal>,
+    pub treaties: Vec<Treaty>,
+    pub battles: Vec<DiplomacyBattle>,
+    pub messages: Vec<String>,
+    pub next_id: u32,
+    pub orders: Vec<RecordedAction>,
+}
+
+impl DiplomaticCampaign {
+    pub fn new(theater: &Theater, seed: u32, player: CountryId) -> Self {
+        assert!(
+            theater.country(player).is_some(),
+            "player country {:?} not in theater",
+            player
+        );
+        let owners = theater
+            .provinces()
+            .iter()
+            .map(|p| (p.id, p.owner))
+            .collect();
+        let controllers = theater
+            .provinces()
+            .iter()
+            .map(|p| (p.id, p.controller))
+            .collect();
+        let mut countries = BTreeMap::new();
+        for c in theater.countries() {
+            let industry = Industry {
+                rifle_factories: c.factories / 2,
+                steel: 2,
+                cloth: 2,
+                ..Industry::default()
+            };
+            countries.insert(
+                c.id,
+                CountryState {
+                    depot: c.depot,
+                    stock: c.starting_stock,
+                    political: c.starting_political,
+                    factories: c.factories,
+                    war_economy: false,
+                    requisition_cooldown: 0,
+                    industry,
+                    staff: TheaterStaff::default(),
+                    losses: 0,
+                    attrition: 0,
+                    shortages: 0,
+                    changes: 0,
+                },
+            );
+        }
+        let units: Vec<_> = theater
+            .units()
+            .iter()
+            .map(|u| {
+                // Start at 81..=90 so every brigade begins in the same power
+                // bracket while remaining eligible for H1 industrial replacements.
+                let roll = seed
+                    .wrapping_mul(2_654_435_761)
+                    .rotate_left((u.id.0 % 29) + 1)
+                    ^ u.id.0.wrapping_mul(2_246_822_519);
+                TheaterUnit {
+                    id: u.id,
+                    owner: u.owner,
+                    at: u.at,
+                    path: Vec::new(),
+                    remaining: 0,
+                    strength: 90 - roll % 10,
+                    supply: Delivery::default(),
+                    isolated: 0,
+                }
+            })
+            .collect();
+
+        let mut game = Self {
+            version: VERSION,
+            scenario: theater.name().to_owned(),
+            player,
+            seed,
+            hour: 0,
+            owners,
+            controllers,
+            countries,
+            units,
+            alliances: BTreeMap::new(),
+            wars: BTreeMap::new(),
+            truces: Vec::new(),
+            embargoes: BTreeSet::new(),
+            alliance_proposals: Vec::new(),
+            trade_offers: Vec::new(),
+            trade_agreements: Vec::new(),
+            peace_proposals: Vec::new(),
+            treaties: Vec::new(),
+            battles: Vec::new(),
+            messages: Vec::new(),
+            next_id: 1,
+            orders: Vec::new(),
+        };
+        let initial = game.forecast(theater);
+        for u in &mut game.units {
+            if let Some(delivery) = initial.get(&u.id) {
+                u.supply = delivery.clone();
+            }
+        }
+        game
+    }
+
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("serializable v5 campaign")
+    }
+
+    /// Rebuild strictly from the validated v5 command journal and verify full
+    /// state equality to reject tampered ownership, stocks, treaties or counters.
+    pub fn load(theater: &Theater, input: &str) -> Option<Self> {
+        let saved: Self = serde_json::from_str(input).ok()?;
+        if saved.version != VERSION
+            || saved.hour > END
+            || saved.scenario != theater.name()
+            || theater.country(saved.player).is_none()
+        {
+            return None;
+        }
+        let mut replay = Self::new(theater, saved.seed, saved.player);
+        let mut journal = saved.orders.iter().peekable();
+        for h in 0..=saved.hour {
+            while journal.peek().is_some_and(|rec| rec.hour == h) {
+                let rec = journal.next()?;
+                replay.apply(theater, rec.actor, rec.action.clone()).ok()?;
+            }
+            if h < saved.hour {
+                replay.tick(theater);
+            }
+        }
+        if journal.peek().is_some() {
+            return None;
+        }
+        (replay == saved).then_some(replay)
+    }
+
+    pub fn has_decisions(&self) -> bool {
+        !self.orders.is_empty()
+    }
+
+    pub(crate) fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn owner(&self, province: ProvinceId) -> CountryId {
+        self.owners[&province]
+    }
+
+    pub fn controller(&self, province: ProvinceId) -> Option<CountryId> {
+        self.controllers[&province]
+    }
+
+    pub fn depot(&self, country: CountryId) -> ProvinceId {
+        self.countries[&country].depot
+    }
+
+    pub fn country_state(&self, country: CountryId) -> Option<&CountryState> {
+        self.countries.get(&country)
+    }
+
+    pub fn unit(&self, id: UnitId) -> Option<&TheaterUnit> {
+        self.units.iter().find(|u| u.id == id)
+    }
+
+    pub fn alliance_of(&self, country: CountryId) -> Option<AllianceId> {
+        self.alliances
+            .values()
+            .find(|a| a.members.contains(&country))
+            .map(|a| a.id)
+    }
+
+    pub fn are_allied(&self, a: CountryId, b: CountryId) -> bool {
+        a == b
+            || self
+                .alliance_of(a)
+                .is_some_and(|id| self.alliance_of(b) == Some(id))
+    }
+
+    pub fn at_war(&self, a: CountryId, b: CountryId) -> bool {
+        if a == b {
+            return false;
+        }
+        self.wars.values().any(|w| {
+            (w.attackers.contains(&a) && w.defenders.contains(&b))
+                || (w.attackers.contains(&b) && w.defenders.contains(&a))
+        })
+    }
+
+    pub fn truce_until(&self, a: CountryId, b: CountryId) -> Option<u32> {
+        let (x, y) = if a <= b { (a, b) } else { (b, a) };
+        self.truces
+            .iter()
+            .find(|t| t.a == x && t.b == y && self.hour < t.until)
+            .map(|t| t.until)
+    }
+
+    pub fn embargoed(&self, a: CountryId, b: CountryId) -> bool {
+        self.embargoes.contains(&(a, b)) || self.embargoes.contains(&(b, a))
+    }
+
+    pub fn embargoes_target(&self, imposer: CountryId, target: CountryId) -> bool {
+        self.embargoes.contains(&(imposer, target))
+    }
+
+    /// A unit may enter own/allied territory, enemy territory in an active war,
+    /// or contested territory owned by an ally or active enemy. Neutral land is
+    /// strictly forbidden.
+    pub fn can_enter(&self, country: CountryId, province: ProvinceId) -> bool {
+        let Some(&ctrl) = self.controllers.get(&province) else {
+            return false;
+        };
+        match ctrl {
+            Some(holder) => self.are_allied(country, holder) || self.at_war(country, holder),
+            None => {
+                let owner = self.owners[&province];
+                self.are_allied(country, owner) || self.at_war(country, owner)
+            }
+        }
+    }
+
+    /// Verify every living unit stands in legally enterable territory.
+    pub fn all_units_legal(&self) -> bool {
+        self.units
+            .iter()
+            .filter(|u| u.strength > 0)
+            .all(|u| self.can_enter(u.owner, u.at))
+    }
+
+    /// Count legally owned provinces for a country.
+    pub fn owned_count(&self, country: CountryId) -> usize {
+        self.owners.values().filter(|&&o| o == country).count()
+    }
+
+    /// Count currently controlled provinces for a country.
+    pub fn controlled_count(&self, country: CountryId) -> usize {
+        self.controllers
+            .values()
+            .filter(|&&c| c == Some(country))
+            .count()
+    }
+
+    /// Provinces legally owned by one side of `war` and occupied by the other.
+    pub fn occupied_in_war(&self, war_id: WarId) -> Vec<(ProvinceId, CountryId, CountryId)> {
+        let Some(war) = self.wars.get(&war_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&province, &owner) in &self.owners {
+            if let Some(occupier) = self.controllers[&province]
+                && occupier != owner
+                && war.opposing(owner, occupier)
+            {
+                out.push((province, owner, occupier));
+            }
+        }
+        out
+    }
+
+    /// Compute the deterministic leader by owned+controlled provinces, then
+    /// controlled provinces, then surviving strength, then lowest `CountryId`.
+    pub fn standings(&self) -> Vec<(CountryId, usize, usize, u32)> {
+        let mut rows: Vec<_> = self
+            .countries
+            .keys()
+            .copied()
+            .map(|c| {
+                let owned = self.owned_count(c);
+                let controlled = self.controlled_count(c);
+                let strength: u32 = self
+                    .units
+                    .iter()
+                    .filter(|u| u.owner == c)
+                    .map(|u| u.strength)
+                    .sum();
+                (c, owned, controlled, strength)
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        rows
+    }
+}

@@ -1,4 +1,5 @@
 pub mod campaign;
+pub mod diplomacy;
 pub mod industry;
 pub mod network;
 pub mod opponent;

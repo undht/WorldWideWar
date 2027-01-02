@@ -807,4 +807,22 @@ pub(super) fn draw(
         20,
         g.winner().map_or(LIGHT, side_color),
     );
+    if g.hour < END {
+        let r = Rect::new(1090., 660., 170., 48.);
+        fill(r, if r.contains(m) { 0x496064 } else { 0x304346 });
+        outline(r, 1.5, BRASS);
+        center(&f.bold, "Three Valleys", 1175., 680., 15, LIGHT);
+        center(&f.bold, "3-Nation   [D]", 1175., 699., 13, BRASS);
+        if d.menu == Menu::None
+            && !d.summary
+            && (is_key_pressed(KeyCode::D)
+                || (r.contains(m) && is_mouse_button_pressed(MouseButton::Left)))
+        {
+            d.speed = 0;
+            d.enter_diplomacy = true;
+        }
+    } else if d.menu == Menu::None && !d.summary && is_key_pressed(KeyCode::D) {
+        d.speed = 0;
+        d.enter_diplomacy = true;
+    }
 }
