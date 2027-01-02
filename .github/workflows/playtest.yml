@@ -1,13 +1,25 @@
-name: Windows desktop playtest
+name: Desktop playtests
 on:
   workflow_dispatch:
   push:
     paths:
       - .github/workflows/playtest.yml
       - tools/playtest.ps1
+      - tools/map_timing.py
 permissions:
   contents: read
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release --bin desktop
+      - name: Measure both maps at 6x
+        run: xvfb-run -a python3 tools/map_timing.py target/release/desktop
+        env:
+          KESTREL_XVFB: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
   desktop:
     runs-on: windows-latest
     timeout-minutes: 12
@@ -30,6 +42,11 @@ jobs:
       - name: Exercise the map, commands and saves
         if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         run: ./tools/playtest.ps1 -Map
+      - name: Measure both maps at 6x
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        run: python tools/map_timing.py mesa/x64/desktop.exe
+        env:
+          GALLIUM_DRIVER: llvmpipe
       - uses: actions/upload-artifact@v7
         if: always()
         with:

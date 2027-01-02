@@ -28,6 +28,8 @@ jobs:
           if-no-files-found: error
       - name: Record headless timings
         run: cargo run --locked --release --no-default-features --bin bench
+      - name: Stress the routing graph
+        run: cargo test --release --locked --no-default-features --test region stress_25000 -- --ignored --nocapture
 
   exchange:
     needs: build

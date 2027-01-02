@@ -16,7 +16,7 @@ public class Client {
 '@ -ReferencedAssemblies System.Drawing.Primitives
 
 $outDir = (New-Item -ItemType Directory -Path target/playtest -Force).FullName
-$saveName = if ($Map) { 'www-kestrel-map-v2.json' } else { 'www-kestrel-v1.json' }
+$saveName = if ($Map) { 'www-kestrel-map-v3.json' } else { 'www-kestrel-v1.json' }
 $save = Join-Path $outDir $saveName
 function Invoke-Click([int]$x, [int]$y = 470) {
     # Map controls use a 1280 × 720 layout in a 960 × 540 client.
@@ -105,6 +105,57 @@ function Test-Map {
     Save-View 'campaign-summary'
     Invoke-Click 430 562 # Return to map
     if ((Read-Campaign).hour -ne 72) { throw 'Campaign did not reach the deadline' }
+    Invoke-Click 380 103 # Regional campaign
+    $save = Join-Path $outDir 'www-kestrel-region-v3.json'
+    Invoke-Click 245 103 # Terrain
+    $region = Read-Campaign
+    if ($region.hour -ne 0 -or $region.version -ne 3 -or
+        @($region.control.PSObject.Properties).Count -ne 111) { throw 'Wrong regional campaign' }
+    Save-View 'regional'
+
+    Invoke-Click 535 103 # Industry
+    Invoke-Click 559 296 # All four factories on rifles
+    Invoke-Click 559 296
+    Invoke-Click 1040 107
+    Invoke-Click 635 35 # Play
+    Start-Sleep -Milliseconds 1200
+    Invoke-Click 553 35 # Pause
+    $shift = (Read-Campaign).strategy.industry[0]
+    if ($shift.rifle_factories -ne 4 -or $shift.last.shortage.Unstaffed -cne 'Kits' -or
+        $shift.last.replaced -ne 0) { throw 'Expected an unstaffed kit queue and zero replacements' }
+    Invoke-Click 535 103
+    Save-View 'industry-shortage'
+    Invoke-Click 559 358 # Restore the kit queue
+    Invoke-Click 559 358
+    Invoke-Click 1040 107
+    Invoke-Click 660 103 # Staff office
+    Invoke-Click 558 204 # Field radios
+    Invoke-Click 741 312 # Maneuver
+    Invoke-Click 741 422 # Assault
+    Invoke-Click 930 569 # Link the two brigades
+    Save-View 'staff'
+    Invoke-Click 1040 95
+    Invoke-Click 1050 604 # Order the group to Kestrel Crossing
+    $linked = Read-Campaign
+    $staff = $linked.strategy.staff[0]
+    $march = @($linked.orders | Where-Object { $_.side -ceq 'alder' -and $_.target -eq 300 })
+    if ($march.Count -ne 2 -or !$staff.grouped -or $staff.research -cne 'Radios' -or
+        $staff.doctrine -cne 'Maneuver' -or $staff.design[0] -cne 'Assault' -or
+        $linked.strategy.industry[0].rifle_factories -ne 2) { throw 'Regional strategy orders failed' }
+    $snapshot = Get-Content -Raw $save
+    Invoke-Click 1215 35 # Restart
+    Invoke-Click 1150 35 # Load
+    $null = Read-Campaign
+    if ((Get-Content -Raw $save) -cne $snapshot) { throw 'Regional reload changed the campaign' }
+    Invoke-Click 635 35
+    Start-Sleep -Milliseconds 1200
+    Invoke-Click 553 35
+    $after = (Read-Campaign).strategy
+    if ($after.industry[0].total_replaced -lt 1 -or $after.staff[0].progress -lt 1) {
+        throw 'Restored production or research did not advance'
+    }
+    Save-View 'group-march'
+    Write-Host 'Region passed. Shortage, recovery, research, joint orders and reload verified.'
     Write-Host 'Map passed: order, restart, both countries, reload, tutorial isolation and H72.'
 }
 

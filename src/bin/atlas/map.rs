@@ -1,4 +1,5 @@
 use super::*;
+use frontier::world::Terrain;
 
 // A translucent plate of grain and hand-drawn-style elevation lines.
 // Generate once, then move the texture with the survey grid.
@@ -65,15 +66,42 @@ fn tree(p: Vec2, s: f32) {
         );
     }
 }
-fn background(a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>) {
+fn terrain_color(t: Terrain) -> u32 {
+    match t {
+        Terrain::Plains => 0xd9cf96,
+        Terrain::Forest => 0x82ad8a,
+        Terrain::Hills => 0xc49970,
+        Terrain::Urban => 0x9ca8b5,
+    }
+}
+
+fn visible(cam: &Camera) -> Rect {
+    let a = cam.unproject(vec2(VIEW.x, VIEW.y) - Vec2::splat(4.));
+    let b = cam.unproject(vec2(VIEW.right(), VIEW.bottom()) + Vec2::splat(4.));
+    Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
+}
+
+fn crosses_view(a: Vec2, b: Vec2) -> bool {
+    a.x.max(b.x) >= VIEW.x - 6.
+        && a.x.min(b.x) <= VIEW.right() + 6.
+        && a.y.max(b.y) >= VIEW.y - 6.
+        && a.y.min(b.y) <= VIEW.bottom() + 6.
+}
+
+fn background(w: &World, a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>) {
     let cam = &d.cam;
     let proj = |p| cam.project(p);
-    for cell in &a.cells {
-        let control = d.game.control[&cell.id];
-        let base = match control {
-            Some(Country::Alder) => 0x99b7a5,
-            Some(Country::Veyra) => 0xd6a28a,
-            None => 0xd7c49a,
+    let view = visible(cam);
+    let shown = || a.cells.iter().filter(|c| view.overlaps(&c.bounds));
+    for cell in shown() {
+        let base = if d.terrain {
+            terrain_color(w.province(cell.id).unwrap().terrain)
+        } else {
+            match d.game.control[&cell.id] {
+                Some(Country::Alder) => 0x99b7a5,
+                Some(Country::Veyra) => 0xd6a28a,
+                None => 0xd7c49a,
+            }
         };
         let c = color(base);
         let shade = if cell.id == d.target {
@@ -130,51 +158,53 @@ fn background(a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>) {
             }
         }
     }
-    for i in 0..130 {
-        let x = (i * 89 % 1350) as f32 - 180.;
-        let y = (i * 157 % 840) as f32 - 118.;
-        let q = vec2(x, y);
-        if (y - 293.).abs() < 38.
-            || a.cells
-                .iter()
-                .any(|cell| (cell.center.x - x).abs() < 71. && (cell.center.y - y).abs() < 52.)
-        {
-            continue;
-        }
-        let p = proj(q);
-        if !VIEW.contains(p) {
-            continue;
-        }
-        if i % 4 == 0 {
-            for j in 0..5 {
-                ridge(
-                    p + vec2(j as f32 * 12., ((j * 7) % 11) as f32) * s,
-                    s * 0.85,
-                )
+    if a.cells.len() <= 12 && !d.terrain {
+        for i in 0..130 {
+            let x = (i * 89 % 1350) as f32 - 180.;
+            let y = (i * 157 % 840) as f32 - 118.;
+            let q = vec2(x, y);
+            if (y - 293.).abs() < 38.
+                || a.cells
+                    .iter()
+                    .any(|cell| (cell.center.x - x).abs() < 71. && (cell.center.y - y).abs() < 52.)
+            {
+                continue;
             }
-        } else if i % 3 == 0 {
-            for j in 0..16 {
-                tree(
-                    p + vec2((j * 31 % 49) as f32, (j * 17 % 27) as f32) * s,
-                    s * 0.8,
-                )
+            let p = proj(q);
+            if !VIEW.contains(p) {
+                continue;
             }
-        } else {
-            for j in 0..6 {
-                let m = p + vec2(j as f32 * 3., 0.) * s;
-                draw_line(
-                    m.x,
-                    m.y,
-                    m.x + 4. * s,
-                    m.y - 6. * s,
-                    s,
-                    Color::new(0.27, 0.29, 0.21, 0.21),
-                )
+            if i % 4 == 0 {
+                for j in 0..5 {
+                    ridge(
+                        p + vec2(j as f32 * 12., ((j * 7) % 11) as f32) * s,
+                        s * 0.85,
+                    )
+                }
+            } else if i % 3 == 0 {
+                for j in 0..16 {
+                    tree(
+                        p + vec2((j * 31 % 49) as f32, (j * 17 % 27) as f32) * s,
+                        s * 0.8,
+                    )
+                }
+            } else {
+                for j in 0..6 {
+                    let m = p + vec2(j as f32 * 3., 0.) * s;
+                    draw_line(
+                        m.x,
+                        m.y,
+                        m.x + 4. * s,
+                        m.y - 6. * s,
+                        s,
+                        Color::new(0.27, 0.29, 0.21, 0.21),
+                    )
+                }
             }
         }
     }
     for pass in 0..2 {
-        for cell in &a.cells {
+        for cell in shown() {
             let emphasized = cell.id == d.target || Some(cell.id) == hover;
             if (pass == 1) != emphasized {
                 continue;
@@ -188,6 +218,9 @@ fn background(a: &Atlas, d: &Desk, tex: &Texture2D, hover: Option<Id>) {
             };
             for (p, q) in cell.border.iter().zip(cell.border.iter().cycle().skip(1)) {
                 let (p, q) = (proj(*p), proj(*q));
+                if !crosses_view(p, q) {
+                    continue;
+                }
                 if emphasized {
                     line(p, q, width + 2., INK)
                 }
@@ -248,11 +281,10 @@ pub(super) fn draw(
     supply: &[Delivery],
     preview: Option<&(Vec<Id>, u32)>,
 ) {
-    let pos = |id| {
-        d.cam
-            .project(a.cells.iter().find(|c| c.id == id).unwrap().center)
-    };
-    background(a, d, tex, hover);
+    let pos = |id| d.cam.project(a.center(id));
+    let regional = a.cells.len() > 12;
+    let zoom = d.cam.zoom();
+    background(w, a, d, tex, hover);
     let g = &d.game;
     let mut caps = vec![];
     for cell in &a.cells {
@@ -262,8 +294,22 @@ pub(super) fn draw(
             }
             let x = pos(cell.id);
             let y = pos(id);
+            if !crosses_view(x, y) {
+                continue;
+            }
             let cap = network::capacity(cell.id, id, g.hour, g.seed);
-            let rail = cell.id.0 <= 150 && id.0 != 210;
+            let feeder = id.0 >= 1000;
+            let rail = !feeder && cell.id.0 <= 150 && id.0 != 210;
+            let incident =
+                [cell.id, id].contains(&d.target) || hover == Some(cell.id) || hover == Some(id);
+            if feeder {
+                let width = if d.supply || incident { 3. } else { 1.5 };
+                draw_line(x.x, x.y, y.x, y.y, width, Color::new(0.23, 0.22, 0.17, 0.4));
+                if d.supply && (zoom >= 1.8 || incident) {
+                    caps.push((x.lerp(y, 0.5), cap));
+                }
+                continue;
+            }
             let col = if cap == 0 {
                 0x9b2518
             } else if rail {
@@ -288,7 +334,10 @@ pub(super) fn draw(
     }
     let path = |ids: &[Id], c, solid| {
         for p in ids.windows(2) {
-            route(pos(p[0]), pos(p[1]), c, solid)
+            let (x, y) = (pos(p[0]), pos(p[1]));
+            if crosses_view(x, y) {
+                route(x, y, c, solid)
+            }
         }
     };
     if d.supply {
@@ -306,7 +355,12 @@ pub(super) fn draw(
             path(ids, 0xfff4b4, false)
         }
     }
+    let mut occupied = Vec::new();
     for (p, cap) in caps {
+        if !VIEW.contains(p) {
+            continue;
+        }
+        occupied.push(Rect::new(p.x - 16., p.y - 11., 32., 22.));
         let label = if cap == 0 {
             "CUT".into()
         } else {
@@ -318,33 +372,35 @@ pub(super) fn draw(
         );
         center(&f.bold, &label, p.x, p.y + 5., 13, LIGHT);
     }
+    // Reserve room for the objective, depots and selected labels before
+    // trying lesser names. Labels and counters must not cover toolbar controls.
+    let mut labels = Vec::new();
+    occupied.extend([LAYERS, LENS]);
+    let mut badges = Vec::new();
     for cell in &a.cells {
         let id = cell.id;
-        let p = pos(id);
+        let p = d.cam.project(cell.center);
         if p.x < -140. || p.x > 1080. || p.y < 0. || p.y > 725. {
             continue;
         }
         let c = g.control[&id];
         let depot = SIDES.iter().any(|&s| network::depot(s) == id);
         let selected = id == d.target;
-        let size = if d.cam.zoom() < 0.95 { 13 } else { 15 };
-        let name = if d.supply {
-            format!("{}  {}", id.0, w.province(id).unwrap().name)
-        } else {
-            w.province(id).unwrap().name.clone()
-        };
-        let width = measure_text(&name, Some(&f.bold), size, 1.).width + 14.;
-        let r = Rect::new(p.x - width / 2., p.y - 35., width, 22.);
-        fill(r, if selected { INK } else { 0xf6ecd4 });
-        outline(r, 1.5, INK);
-        center(
-            &f.bold,
-            &name,
-            p.x,
-            p.y - 19.,
-            size,
-            if selected { BRASS } else { INK },
-        );
+        let here = g.units.iter().any(|u| u.at == id && u.strength > 0);
+        let important = depot || id == w.objective() || here;
+        let focus = hover == Some(id) || selected;
+        if !regional || id.0 < 1000 || important || focus || zoom >= 1.6 {
+            let priority = if focus {
+                0
+            } else if important {
+                1
+            } else if id.0 < 1000 {
+                2
+            } else {
+                3
+            };
+            labels.push((priority, cell));
+        }
         if selected {
             draw_circle_lines(p.x, p.y, 16., 3., color(INK));
             draw_circle_lines(p.x, p.y, 13., 3., color(BRASS));
@@ -366,35 +422,148 @@ pub(super) fn draw(
             fill(Rect::new(p.x - 8., p.y - 8., 16., 16.), INK);
             fill(Rect::new(p.x - 5., p.y - 5., 10., 10.), LIGHT);
             fill(Rect::new(p.x - 3., p.y - 3., 6., 6.), marker(c));
+        } else if regional && id.0 >= 1000 && !important && !focus {
+            if d.terrain && zoom >= 1.25 {
+                let terrain = w.province(id).unwrap().terrain;
+                match terrain {
+                    Terrain::Hills => ridge(p + vec2(0., 6.), 1.1),
+                    Terrain::Forest => tree(p + vec2(0., 7.), 1.2),
+                    Terrain::Urban => fill(Rect::new(p.x - 4., p.y - 4., 8., 8.), INK),
+                    Terrain::Plains => draw_circle(p.x, p.y, 2.5, color(INK)),
+                }
+            } else {
+                draw_circle(p.x, p.y, 3.8, color(LIGHT));
+                draw_circle(p.x, p.y, 2.6, color(marker(c)));
+            }
         } else {
             draw_circle(p.x, p.y, 7., color(INK));
             draw_circle(p.x, p.y, 5., color(LIGHT));
             draw_circle(p.x, p.y, 3., color(marker(c)));
         }
-        let count = g
-            .units
-            .iter()
-            .filter(|u| u.at == id && u.strength > 0)
-            .count();
-        let loc = if id == w.objective() {
-            vec2(p.x - 30., p.y + 31.)
-        } else {
-            vec2(p.x, p.y + 31.)
-        };
-        for (i, u) in g
-            .units
-            .iter()
-            .filter(|u| u.at == id && u.strength > 0)
-            .enumerate()
-        {
-            let columns = count.min(2) as f32;
-            let q = loc
-                + vec2(
+        if here {
+            let stacks = stacks(g, id, d.unit, zoom);
+            let columns = stacks.len().min(2) as f32;
+            for (i, badge) in stacks.into_iter().enumerate() {
+                let q = p + vec2(
                     (i % 2) as f32 * 53. - (columns - 1.) * 26.5,
-                    (i / 2) as f32 * 28.,
+                    31. + (i / 2) as f32 * 31.,
                 );
-            unit_badge(q, u.side, u.id == d.unit);
-            center(&f.bold, code(u.id), q.x + 9., q.y + 5., 14, LIGHT);
+                occupied.push(Rect::new(q.x - 26., q.y - 16., 52., 32.));
+                badges.push((q, badge));
+            }
         }
+    }
+
+    labels.sort_by_key(|(priority, _)| *priority);
+    let size = if zoom < 0.95 || (regional && zoom < 1.6) {
+        13
+    } else {
+        15
+    };
+    for (priority, cell) in labels {
+        let p = d.cam.project(cell.center);
+        let id = cell.id;
+        let name = &w.province(id).unwrap().name;
+        let label = if d.supply {
+            format!("{}  {name}", id.0)
+        } else {
+            name.clone()
+        };
+        let width = measure_text(&label, Some(&f.bold), size, 1.).width + 14.;
+        let r = Rect::new(p.x - width / 2., p.y - 35., width, 22.);
+        if priority > 0 && occupied.iter().any(|o| o.overlaps(&r)) {
+            continue;
+        }
+        occupied.push(r);
+        let selected = id == d.target;
+        fill(r, if selected { INK } else { 0xf6ecd4 });
+        outline(r, 1.5, INK);
+        center(
+            &f.bold,
+            &label,
+            p.x,
+            p.y - 19.,
+            size,
+            if selected { BRASS } else { INK },
+        );
+    }
+    for (q, badge) in badges {
+        unit_badge(q, badge.side, badge.selected);
+        let count;
+        let label = if badge.count == 1 {
+            code(badge.first)
+        } else {
+            count = format!("×{}", badge.count);
+            &count
+        };
+        center(&f.bold, label, q.x + 9., q.y + 5., 14, LIGHT);
+    }
+}
+
+struct Stack {
+    side: Country,
+    selected: bool,
+    first: usize,
+    count: usize,
+}
+
+// Stack only friendly formations in the exact same province. Never imply
+// that adjacent units occupy the same position or combine opposing armies.
+fn stacks(g: &Campaign, at: Id, selected: usize, zoom: f32) -> Vec<Stack> {
+    let mut groups: Vec<Stack> = vec![];
+    for u in g.units.iter().filter(|u| u.strength > 0 && u.at == at) {
+        if zoom < 1.5
+            && let Some(s) = groups.iter_mut().find(|s| s.side == u.side)
+        {
+            s.count += 1;
+            s.selected |= u.id == selected;
+        } else {
+            groups.push(Stack {
+                side: u.side,
+                selected: u.id == selected,
+                first: u.id,
+                count: 1,
+            });
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn units_combine_only_with_friends_and_separate_at_close_zoom() {
+        for w in [World::kestrel().unwrap(), World::regional().unwrap()] {
+            let mut g = Campaign::new(&w, 4, Country::Alder);
+            let at = w.objective();
+            for u in &mut g.units {
+                u.at = at;
+            }
+            let groups = stacks(&g, at, 1, 1.);
+            assert_eq!(groups.len(), 2);
+            assert!(groups[0].selected);
+            assert_eq!(groups[0].count, 2);
+            assert_eq!(stacks(&g, at, 1, 2.).len(), 4);
+            g.units[1].strength = 0;
+            assert_eq!(stacks(&g, at, 1, 1.)[0].count, 1);
+        }
+    }
+
+    #[test]
+    fn zoom_culls_offscreen_provinces_but_preserves_crossing_links() {
+        let a = Atlas::new(&World::regional().unwrap());
+        let mut cam = Camera::new(VIEW);
+        let count = |cam: &Camera| {
+            a.cells
+                .iter()
+                .filter(|c| visible(cam).overlaps(&c.bounds))
+                .count()
+        };
+        assert_eq!(count(&cam), a.cells.len());
+        cam.zoom_at(VIEW.center(), 4.);
+        assert!(count(&cam) < a.cells.len() / 2);
+        assert!(crosses_view(vec2(-10., 300.), vec2(990., 400.)));
+        assert!(!crosses_view(vec2(-10., 4.), vec2(990., 5.)));
     }
 }

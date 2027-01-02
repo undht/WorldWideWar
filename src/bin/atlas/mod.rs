@@ -1,6 +1,9 @@
 mod geometry;
+mod industry;
 mod map;
 mod panel;
+mod profiling;
+mod staff;
 mod summary;
 mod tutorial;
 use frontier::{
@@ -13,7 +16,7 @@ use geometry::{Atlas, Camera};
 use macroquad::prelude::*;
 use std::path::PathBuf;
 const VIEW: Rect = Rect::new(0., 68., 944., 580.);
-const LAYERS: Rect = Rect::new(16., 84., 206., 38.);
+const LAYERS: Rect = Rect::new(16., 84., 713., 38.);
 const LENS: Rect = Rect::new(749., 84., 179., 38.);
 const INK: u32 = 0x152326;
 const PANEL: u32 = 0x1e3134;
@@ -126,7 +129,17 @@ fn button(font: &Font, m: Vec2, r: Rect, s: &str, on: bool) -> bool {
     over && is_mouse_button_pressed(MouseButton::Left)
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Menu {
+    None,
+    Industry,
+    Staff,
+}
 struct Desk {
+    menu: Menu,
+    terrain: bool,
+    swap: bool,
+    regional: bool,
     game: Campaign,
     cam: Camera,
     unit: usize,
@@ -145,13 +158,22 @@ struct Desk {
 }
 impl Desk {
     fn new(w: &World) -> Self {
+        let regional = w.provinces().len() > 12;
         let save = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
             .unwrap_or_default()
-            .join("www-kestrel-map-v2.json");
+            .join(if regional {
+                "www-kestrel-region-v3.json"
+            } else {
+                "www-kestrel-map-v3.json"
+            });
         Self {
-            game: Campaign::new(w, 4, Country::Alder),
+            game: Campaign::strategy(w, 4, Country::Alder),
+            menu: Menu::None,
+            terrain: false,
+            regional,
+            swap: false,
             cam: Camera::new(VIEW),
             unit: 0,
             target: w.objective(),
@@ -190,13 +212,15 @@ impl Desk {
         self.cam.reset();
     }
     fn restart(&mut self, w: &World, side: Country) {
-        self.replace(w, Campaign::new(w, self.game.seed, side));
+        self.replace(w, Campaign::strategy(w, self.game.seed, side));
         self.notify(format!(
             "Commanding {side:?}. Capture Kestrel Crossing by H72."
         ));
     }
     fn change(&mut self, w: &World, side: Country) {
-        if (self.game.hour != 0 || self.game.changes != [0, 0]) && self.switch != Some(side) {
+        if (self.game.hour != 0 || self.game.changes != [0, 0] || self.game.has_decisions())
+            && self.switch != Some(side)
+        {
             self.speed = 0;
             self.switch = Some(side);
             self.notify(format!(
@@ -212,6 +236,7 @@ impl Desk {
             let cpu = self.game.player.other();
             let events = self.game.messages.len();
             let reports = self.game.battles.len();
+            opponent::manage(&mut self.game, cpu);
             for (id, to) in opponent::plan(w, &self.game, cpu, Policy::Adaptive) {
                 self.game.order(w, cpu, id, to).expect("legal plan");
             }
@@ -318,29 +343,48 @@ fn campaign_frame(
     paper: &Texture2D,
     mouse: Vec2,
 ) {
-    let modal = d.summary;
+    let menu = d.menu;
+    let modal = d.summary || menu != Menu::None;
     let hovered = if modal { None } else { d.pointer(a, mouse) };
     let supply = d.game.forecast(w);
     let preview = d.game.preview(w, d.game.player, d.unit, d.target).ok();
     map::draw(w, a, d, fonts, paper, hovered, &supply, preview.as_ref());
     let input = if modal { vec2(-1., -1.) } else { mouse };
     panel::draw(w, d, fonts, input, hovered, &supply, preview.as_ref());
-    if modal {
-        summary::draw(w, d, fonts, mouse)
-    } else {
-        d.advance(w)
+    match menu {
+        Menu::Staff => staff::draw(d, fonts, mouse),
+        Menu::Industry => industry::draw(d, fonts, mouse),
+        Menu::None if modal => summary::draw(w, d, fonts, mouse),
+        Menu::None => d.advance(w),
     }
 }
 
 pub async fn run() {
     let w = World::kestrel().expect("validated scenario");
     let a = Atlas::new(&w);
-    let mut d = Desk::new(&w);
+    let region = World::regional().expect("validated regional map");
+    let regional_atlas = Atlas::new(&region);
+    let mut campaigns = [Desk::new(&w), Desk::new(&region)];
+    let mut active = usize::from(super::flag("--region"));
+    let mut profile = super::flag("--profile-map").then(profiling::Profile::new);
+    if profile.is_some() {
+        campaigns[active].speed = 2;
+    }
     let fonts = Type::load();
     let paper = map::paper();
     let mut screen = Vec2::ZERO;
     let mut lesson: Option<tutorial::Lesson> = None;
     loop {
+        let d = &mut campaigns[active];
+        let (world, atlas) = if active == 0 {
+            (&w, &a)
+        } else {
+            (&region, &regional_atlas)
+        };
+        if profile.is_some() && d.game.hour == END {
+            d.restart(world, d.game.player);
+            d.speed = 2;
+        }
         let size = vec2(screen_width(), screen_height()).max(Vec2::ONE);
         let s = (size.x / 1280.).min(size.y / 720.);
         let offset = (size - vec2(1280., 720.) * s) * 0.5;
@@ -360,7 +404,8 @@ pub async fn run() {
                 d.notify("Back to your campaign. Press Play to resume.");
             }
         } else {
-            let open = !d.summary
+            let open = d.menu == Menu::None
+                && !d.summary
                 && (is_key_pressed(KeyCode::F1)
                     || (tutorial::TAB.contains(mouse)
                         && is_mouse_button_pressed(MouseButton::Left)));
@@ -369,7 +414,16 @@ pub async fn run() {
                 d.drag = None;
                 lesson = Some(tutorial::Lesson::new(&w));
             }
-            campaign_frame(&w, &a, &mut d, &fonts, &paper, mouse);
+            campaign_frame(world, atlas, d, &fonts, &paper, mouse);
+            if d.swap {
+                d.swap = false;
+                active = 1 - active;
+                campaigns[active].notify(if active == 1 {
+                    "Regional campaign. The local campaign is paused."
+                } else {
+                    "Local campaign. The regional campaign is paused."
+                });
+            }
         }
         // Mask the overscan if the window isn't 16:9.
         let margin = offset / s;
@@ -385,6 +439,11 @@ pub async fn run() {
         }
         set_default_camera();
         next_frame().await;
+        if let Some(p) = &mut profile
+            && p.sample(campaigns[active].terrain)
+        {
+            return;
+        }
     }
 }
 

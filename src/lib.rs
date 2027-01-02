@@ -1,6 +1,8 @@
 pub mod campaign;
+pub mod industry;
 pub mod network;
 pub mod opponent;
+pub mod staff;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

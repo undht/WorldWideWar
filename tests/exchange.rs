@@ -1,7 +1,9 @@
-//! CI exchanges the two Kestrel save formats and full replays between native
+//! CI exchanges all three Kestrel save formats and full replays between native
 //! platforms. Plain cargo test runs the same checks locally.
 use frontier::Game;
 use frontier::campaign::Campaign;
+use frontier::industry::{IndustryOrder, Product};
+use frontier::staff::{StaffOrder, Technology};
 use frontier::world::{
     Country::{Alder, Veyra},
     ProvinceId, World,
@@ -140,6 +142,14 @@ fn verify(trace: Trace, save: &str, map_save: &str, expected_os: &str) {
     );
 }
 
+fn foreign_os() -> &'static str {
+    match OS {
+        "linux" => "windows",
+        "windows" => "linux",
+        _ => panic!("unsupported verification platform {OS}"),
+    }
+}
+
 #[test]
 fn save_and_replay_exchange() {
     let dir = Path::new("target/exchange");
@@ -148,11 +158,7 @@ fn save_and_replay_exchange() {
     let map_path = dir.join("map-save.json");
     match env::var("KESTREL_EXCHANGE") {
         Ok(mode) if mode == "verify" => {
-            let source = match OS {
-                "linux" => "windows",
-                "windows" => "linux",
-                _ => panic!("unsupported verification platform {OS}"),
-            };
+            let source = foreign_os();
             let save = fs::read_to_string(save_path).expect("missing foreign save");
             let data = fs::read(trace_path).expect("missing foreign trace");
             let trace = serde_json::from_slice(&data).expect("invalid foreign trace");
@@ -178,4 +184,94 @@ fn save_and_replay_exchange() {
         }
         other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
     }
+}
+
+// Save while research and a joint march to a regional-only province are in progress.
+fn step_region(world: &World, game: &mut Campaign) {
+    match game.hour {
+        0 => game
+            .industry_order(Alder, IndustryOrder::AllocateRifles(3))
+            .unwrap(),
+        23 => game
+            .staff_order(Alder, StaffOrder::Research(Technology::Radios))
+            .unwrap(),
+        24 => {
+            game.staff_order(Alder, StaffOrder::Group(true)).unwrap();
+            game.group_order(world, Alder, ProvinceId(1104)).unwrap();
+        }
+        27 => game
+            .industry_order(Alder, IndustryOrder::Prioritize(Product::Kits))
+            .unwrap(),
+        30 => {
+            game.staff_order(Veyra, StaffOrder::Group(true)).unwrap();
+            game.group_order(world, Veyra, world.objective()).unwrap();
+        }
+        33 => game.group_order(world, Alder, world.objective()).unwrap(),
+        _ => {}
+    }
+    game.tick(world);
+}
+
+#[test]
+fn regional_strategy_exchange() {
+    let dir = Path::new("target/exchange");
+    let save_path = dir.join("region-v3.json");
+    let trace_path = dir.join("region-v3-trace.json");
+    let world = World::regional().unwrap();
+    let mut game = Campaign::strategy(&world, SEED, Alder);
+    let mut states = vec![game.encode()];
+    for _ in 0..HOURS {
+        step_region(&world, &mut game);
+        states.push(game.encode());
+    }
+    assert!(!game.battles.is_empty());
+    let (source, save) = match env::var("KESTREL_EXCHANGE") {
+        Ok(mode) if mode == "verify" => {
+            let (producer, recorded): (String, Vec<String>) =
+                serde_json::from_slice(&fs::read(trace_path).unwrap()).unwrap();
+            assert_eq!(producer, foreign_os());
+            assert_eq!(recorded.len(), states.len());
+            for (hour, (local, foreign)) in states.iter().zip(recorded).enumerate() {
+                assert_eq!(*local, foreign, "regional replay differs at H{hour}");
+            }
+            (foreign_os(), fs::read_to_string(save_path).unwrap())
+        }
+        Ok(mode) if mode == "export" => {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&save_path, &states[SAVE_AT]).unwrap();
+            fs::write(trace_path, serde_json::to_vec(&(OS, &states)).unwrap()).unwrap();
+            (OS, fs::read_to_string(save_path).unwrap())
+        }
+        Err(env::VarError::NotPresent) => (OS, states[SAVE_AT].clone()),
+        other => panic!("unexpected KESTREL_EXCHANGE mode {other:?}"),
+    };
+    assert_eq!(save, states[SAVE_AT], "regional H26 save mismatch");
+    let mut resumed = Campaign::load(&world, &save).expect("H26 regional save rejected");
+    let strategy = resumed.strategy.as_ref().unwrap();
+    assert_eq!(strategy.staff[0].progress, 3);
+    assert_eq!(strategy.industry[0].rifle_factories, 3);
+    assert!(resumed.grouped(Alder));
+    assert_eq!(
+        resumed.unit(0).unwrap().path.last(),
+        Some(&ProvinceId(1104))
+    );
+    let mut edited = resumed.clone();
+    edited.strategy.as_mut().unwrap().staff[0].progress += 1;
+    assert!(
+        Campaign::load(&world, &edited.encode()).is_none(),
+        "accepted edited research"
+    );
+    for (hour, expected) in states.iter().enumerate().skip(SAVE_AT) {
+        if hour > SAVE_AT {
+            step_region(&world, &mut resumed);
+        }
+        assert_eq!(
+            &resumed.encode(),
+            expected,
+            "regional reload differs at H{hour}"
+        );
+    }
+    println!(
+        "{source} -> {OS}: regional v3 replay H0–H72, reload H26–H72 and edited research checked"
+    );
 }

@@ -1,11 +1,13 @@
 //! The province campaign is independent of the original Kestrel v1 scoring game.
 //! Both human and computer players submit orders to the same authority.
+mod strategy;
 use crate::{
     network::{self, DEMAND, Delivery},
     world::{Country, ProvinceId, World},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub use strategy::{GroupPlan, Strategy};
 
 pub const END: u32 = 72;
 pub const SIDES: [Country; 2] = [Country::Alder, Country::Veyra];
@@ -48,6 +50,8 @@ pub struct Battle {
     pub hour: u32,
     pub site: ProvinceId,
     pub power: [u32; 2],
+    #[serde(default, skip_serializing_if = "no_bonus")]
+    pub bonuses: [u32; 2],
     pub supplied: [u32; 2],
     pub losses: [u32; 2],
     pub control: Option<Country>,
@@ -63,6 +67,8 @@ struct Command {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Campaign {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<Strategy>,
     pub player: Country,
     pub seed: u32,
     pub hour: u32,
@@ -76,6 +82,9 @@ pub struct Campaign {
     pub battles: Vec<Battle>,
     pub messages: Vec<String>,
     orders: Vec<Command>,
+}
+fn no_bonus(power: &[u32; 2]) -> bool {
+    *power == [0, 0]
 }
 impl Campaign {
     pub fn new(world: &World, seed: u32, player: Country) -> Self {
@@ -97,6 +106,7 @@ impl Campaign {
             .collect();
         let mut game = Self {
             version: 2,
+            strategy: None,
             seed,
             player,
             hour: 0,
@@ -202,27 +212,7 @@ impl Campaign {
     /// IDs cannot be introduced into the running simulation by a save file.
     pub fn load(world: &World, input: &str) -> Option<Self> {
         let saved: Self = serde_json::from_str(input).ok()?;
-        if saved.version != 2 || saved.hour > END {
-            return None;
-        }
-        let mut replay = Self::new(world, saved.seed, saved.player);
-        for cmd in &saved.orders {
-            if cmd.hour < replay.hour || cmd.hour > saved.hour {
-                return None;
-            }
-            while replay.hour < cmd.hour {
-                replay.tick(world)
-            }
-            match cmd.target {
-                Some(to) => replay.order(world, cmd.side, cmd.unit, to),
-                None => replay.cancel(cmd.side, cmd.unit),
-            }
-            .ok()?;
-        }
-        while replay.hour < saved.hour {
-            replay.tick(world)
-        }
-        (replay == saved).then_some(replay)
+        Self::reconstruct(world, &saved)
     }
     fn allocate(&self, world: &World, stock: &mut [u32; 2]) -> Vec<Delivery> {
         let active: Vec<_> = self
@@ -280,6 +270,7 @@ impl Campaign {
             u.supply = s;
         }
         self.resolve(world);
+        self.finish_hour(world);
         self.hour += 1;
     }
     // All arrivals and deliveries are committed before any battle. Freeze
@@ -296,12 +287,16 @@ impl Campaign {
         let mut fallback = BTreeMap::new();
         for (&site, ids) in &sites {
             let mut power = [0; 2];
+            let mut bonuses = [0; 2];
             let mut supplied = [0; 2];
             let mut count = [0; 2];
             for &i in ids {
                 let u = &self.units[i];
                 let side = u.side.index();
-                power[side] += u.power(self.control[&site] == Some(u.side));
+                let holding = self.control[&site] == Some(u.side);
+                let bonus = self.bonus(u, holding);
+                bonuses[side] += bonus;
+                power[side] += u.power(holding) + bonus;
                 supplied[side] += u.supply.received;
                 count[side] += 1;
             }
@@ -326,6 +321,7 @@ impl Campaign {
                 hour: self.hour + 1,
                 site,
                 power,
+                bonuses,
                 supplied,
                 losses: [0; 2],
                 control: None,

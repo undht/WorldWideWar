@@ -58,7 +58,7 @@ pub fn plan(
         };
         if eta <= left {
             let defending = unit.at == town && game.winner() == Some(unit.side);
-            let power = unit.power(defending);
+            let power = unit.power(defending) + game.bonus(unit, defending);
             arrivals.push(Arrival {
                 id: unit.id,
                 side: unit.side,
@@ -114,4 +114,40 @@ pub fn duel(world: &World, seed: u32, adaptive: Country) -> Result<Campaign, Str
         game.tick(world);
     }
     Ok(game)
+}
+
+/// Only the opponent invokes this at the start of a live strategy hour.
+/// Replay uses the recorded orders, so a later policy change is safe.
+pub fn manage(game: &mut Campaign, side: Country) {
+    use crate::{
+        industry::{IndustryOrder, Product},
+        staff::{StaffOrder, Technology},
+    };
+    let Some(state) = game.strategy.as_ref() else {
+        return;
+    };
+    if game.hour >= END {
+        return;
+    }
+    let i = side.index();
+    let economy = &state.industry[i];
+    let tech = state.staff[i].research;
+    let need = if economy.rifles < economy.kits {
+        Product::Rifles
+    } else {
+        Product::Kits
+    };
+    if economy.rifles != economy.kits && need != economy.priority {
+        game.industry_order(side, IndustryOrder::Prioritize(need))
+            .expect("legal priority");
+    }
+    if tech.is_none() {
+        let project = if side == Country::Alder {
+            Technology::Radios
+        } else {
+            Technology::Works
+        };
+        game.staff_order(side, StaffOrder::Research(project))
+            .expect("vacant research slot");
+    }
 }

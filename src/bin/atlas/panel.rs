@@ -24,7 +24,11 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
     text(&f.serif, "Kestrel Crossing", 75., 34., 28, LIGHT);
     text(
         &f.bold,
-        "W O R L D W I D E W A R     /     01",
+        if d.regional {
+            "REGIONAL CAMPAIGN"
+        } else {
+            "KESTREL   /   LOCAL CAMPAIGN"
+        },
         76.,
         52.,
         11,
@@ -90,7 +94,12 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         d.notify(s)
     }
     if button(&f.bold, m, Rect::new(1115., 16., 64., 36.), "Load", false) {
-        match std::fs::read_to_string(&d.save)
+        let path = if !d.regional && !d.save.exists() {
+            d.save.with_file_name("www-kestrel-map-v2.json")
+        } else {
+            d.save.clone()
+        };
+        match std::fs::read_to_string(path)
             .ok()
             .and_then(|s| Campaign::load(w, &s))
         {
@@ -113,16 +122,61 @@ fn bar(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
 }
 fn tools(d: &mut Desk, f: &Type, m: Vec2) {
     fill(LAYERS, INK);
-    for (i, name) in ["Front", "Supply"].iter().enumerate() {
+    for (i, name) in ["Front", "Supply", "Terrain"].iter().enumerate() {
+        let active = match i {
+            0 => !d.supply && !d.terrain,
+            1 => d.supply,
+            _ => d.terrain,
+        };
         if button(
             &f.bold,
             m,
-            Rect::new(20. + 100. * i as f32, 88., 98., 30.),
+            Rect::new(20. + 92. * i as f32, 88., 89., 30.),
             name,
-            d.supply == (i == 1),
+            active,
         ) {
             d.supply = i == 1;
+            d.terrain = i == 2;
         }
+    }
+    if button(
+        &f.bold,
+        m,
+        Rect::new(308., 88., 157., 30.),
+        if d.regional {
+            "Local campaign"
+        } else {
+            "Regional campaign"
+        },
+        false,
+    ) {
+        d.speed = 0;
+        d.swap = true;
+    }
+    let short = d
+        .game
+        .strategy
+        .as_ref()
+        .is_some_and(|s| s.industry[d.game.player.index()].last.shortage.is_some());
+    if button(
+        &f.bold,
+        m,
+        Rect::new(480., 88., 116., 30.),
+        if short { "Industry  !" } else { "Industry" },
+        short,
+    ) {
+        d.speed = 0;
+        d.menu = Menu::Industry;
+    }
+    if button(
+        &f.bold,
+        m,
+        Rect::new(601., 88., 124., 30.),
+        "Staff office",
+        false,
+    ) {
+        d.speed = 0;
+        d.menu = Menu::Staff;
     }
     fill(LENS, INK);
     if button(&f.bold, m, Rect::new(753., 88., 32., 30.), "-", false) {
@@ -274,8 +328,28 @@ fn command(
         LIGHT,
     );
     rule(422.);
-    heading(f, &format!("{}    /    MARCH PREVIEW", code(u.id)), 446.);
-    let lines = if let Some((path, h)) = preview {
+    let grouped = g.grouped(side);
+    let plans = grouped.then(|| g.group_plan(w, side, d.target));
+    heading(
+        f,
+        &if grouped {
+            "LINKED BRIGADES   /   ARRIVALS".to_string()
+        } else {
+            format!("{}    /    MARCH PREVIEW", code(u.id))
+        },
+        446.,
+    );
+    let lines = if let Some(plan) = &plans {
+        match plan {
+            Ok(plan) => plan
+                .arrivals
+                .iter()
+                .map(|(id, h)| format!("{}   H{:02}", code(*id), g.hour + h))
+                .collect::<Vec<_>>()
+                .join("      /      "),
+            Err(reason) => reason.clone(),
+        }
+    } else if let Some((path, h)) = preview {
         let eta = g.hour + h;
         let status = if eta > END {
             "Too late".to_string()
@@ -321,15 +395,31 @@ fn command(
         "Open Supply to trace the depot route."
     };
     text(&f.body, suggestion, 964., 552., 14, DIM);
-    let ordered = preview.is_some_and(|(path, _)| path[1..] == u.path);
-    let can_move = preview.is_some_and(|(_, h)| g.hour + h <= END) && !ordered;
-    let can_stop = !u.path.is_empty() && g.hour < END;
+    let mut members = g.units.iter().filter(|x| x.side == side && x.strength > 0);
+    let ordered = if let Some(plan) = &plans {
+        plan.as_ref().is_ok_and(|plan| plan.assigned)
+    } else {
+        preview.is_some_and(|(path, _)| path[1..] == u.path)
+    };
+    let can_move = !ordered
+        && plans.as_ref().map_or_else(
+            || preview.is_some_and(|(_, h)| g.hour + h <= END),
+            |p| p.is_ok(),
+        );
+    let can_stop = g.hour < END
+        && if grouped {
+            members.any(|x| !x.path.is_empty())
+        } else {
+            !u.path.is_empty()
+        };
     let issue = button(
         &f.bold,
         m,
         Rect::new(964., 579., 191., 46.),
         if ordered {
-            "Marching"
+            "Assigned"
+        } else if grouped {
+            "Order group   >"
         } else {
             "Issue order   >"
         },
@@ -344,10 +434,14 @@ fn command(
     );
     if issue {
         if can_move {
-            match d.game.order(w, side, d.unit, d.target) {
+            match if grouped {
+                d.game.group_order(w, side, d.target)
+            } else {
+                d.game.order(w, side, d.unit, d.target)
+            } {
                 Ok(()) => d.notify(format!(
                     "{} ordered to {}. Press Play to advance.",
-                    code(d.unit),
+                    if grouped { "Group" } else { code(d.unit) },
                     dest.name
                 )),
                 Err(e) => d.notify(e),
@@ -361,7 +455,11 @@ fn command(
         }
     } else if stop {
         if can_stop {
-            let _ = d.game.cancel(side, d.unit);
+            let _ = if grouped {
+                d.game.cancel_group(side)
+            } else {
+                d.game.cancel(side, d.unit)
+            };
             d.notify("Order cancelled. Formation holding its last province.")
         } else {
             d.notify("No active march to cancel.")
@@ -424,6 +522,7 @@ fn reports(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
         text(&f.body, "Alder   /   Veyra", 964., 342., 15, DIM);
         for (j, (title, pair)) in [
             ("Power", b.power),
+            ("Staff bonus included", b.bonuses),
             ("Supplies", b.supplied),
             ("Losses", b.losses),
         ]
@@ -434,7 +533,7 @@ fn reports(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
                 &f.bold,
                 &format!("{title}     {}   /   {}", pair[0], pair[1]),
                 964.,
-                365. + j as f32 * 22.,
+                360. + j as f32 * 18.,
                 16,
                 LIGHT,
             );
@@ -482,7 +581,7 @@ fn reports(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
     }
     text(
         &f.body,
-        "Power = strength / 10 rounded up,",
+        "Power = rounded-up strength / 10,",
         964.,
         555.,
         15,
@@ -490,7 +589,7 @@ fn reports(w: &World, d: &mut Desk, f: &Type, m: Vec2) {
     );
     text(
         &f.body,
-        "+3 per supply and +2 for defenders.",
+        "+3/supply, +2 defending, plus staff.",
         964.,
         575.,
         15,
@@ -534,6 +633,8 @@ pub(super) fn draw(
             p.owner,
             country(g.control[&id])
         )
+    } else if d.terrain {
+        "Plains   /   Forest   /   Hills   /   Urban      ·      Hover for terrain".into()
     } else if d.supply {
         "Depot path    /    Hourly link capacity    /    CUT = rail closed".into()
     } else {

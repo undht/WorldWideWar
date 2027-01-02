@@ -79,6 +79,7 @@ pub struct Atlas {
 pub struct Cell {
     pub id: ProvinceId,
     pub center: Vec2,
+    pub bounds: Rect,
     /// The last vertex connects back to the first.
     pub border: Vec<Vec2>,
     pub triangles: Vec<[Vec2; 3]>,
@@ -91,7 +92,21 @@ impl Atlas {
             .iter()
             .map(|province| {
                 let [x, y] = province.center;
-                vec2(90. + 68. * x as f32, 112. + 46. * y as f32)
+                if world.provinces().len() <= 12 {
+                    return vec2(90. + 68. * x as f32, 112. + 46. * y as f32);
+                }
+                // Vary the new survey points only. Keep the two original
+                // corridors easy to trace when switching theaters.
+                let anchor = vec2(86. + 69. * x as f32, 86. + 53.5 * y as f32);
+                if province.id.0 < 1000 {
+                    return anchor;
+                }
+                let bits = province.id.0.wrapping_mul(2_654_435_761);
+                anchor
+                    + vec2(
+                        ((bits >> 16) % 29) as f32 - 14.,
+                        ((bits >> 9) % 21) as f32 - 10.,
+                    )
             })
             .collect();
 
@@ -102,7 +117,10 @@ impl Atlas {
             .map(|(province, &center)| {
                 let border = outline(center, &sites);
                 let triangles = edges(&border).map(|(a, b)| [center, a, b]).collect();
+                let min = border.iter().copied().fold(center, Vec2::min) - Vec2::splat(0.002);
+                let max = border.iter().copied().fold(center, Vec2::max) + Vec2::splat(0.002);
                 Cell {
+                    bounds: Rect::new(min.x, min.y, max.x - min.x, max.y - min.y),
                     id: province.id,
                     center,
                     border,
@@ -113,10 +131,19 @@ impl Atlas {
         Self { cells }
     }
 
+    pub fn center(&self, id: ProvinceId) -> Vec2 {
+        let i = self
+            .cells
+            .binary_search_by_key(&id, |c| c.id)
+            .expect("known province");
+        self.cells[i].center
+    }
+
     /// The world's ascending ID order breaks ties on shared edges and vertices.
     pub fn pick(&self, point: Vec2) -> Option<ProvinceId> {
         self.cells
             .iter()
+            .filter(|cell| cell.bounds.contains(point))
             .find(|cell| {
                 cell.triangles.iter().any(|&[a, b, c]| {
                     inside(a, b, point) && inside(b, c, point) && inside(c, a, point)
@@ -248,6 +275,33 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    #[ignore = "explicit release-mode picking workload"]
+    fn profile_picking() {
+        use std::{hint::black_box, time::Instant};
+        for world in [World::kestrel().unwrap(), World::regional().unwrap()] {
+            let start = Instant::now();
+            let a = Atlas::new(&world);
+            let elapsed = start.elapsed();
+            let triangles: usize = a.cells.iter().map(|c| c.triangles.len()).sum();
+            println!(
+                "{} cells, {triangles} triangles in {elapsed:?}",
+                a.cells.len()
+            );
+            for zoom in [1., 4.] {
+                let mut cam = Camera::new(Rect::new(0., 68., 944., 580.));
+                cam.zoom_at(vec2(472., 358.), zoom);
+                let start = Instant::now();
+                for i in 0..10_000 {
+                    let p =
+                        cam.unproject(vec2(((i * 19) % 944) as f32, 68. + ((i * 73) % 580) as f32));
+                    black_box(a.pick(p));
+                }
+                println!("{zoom}x zoom, 10,000 lookups in {:?}", start.elapsed());
+            }
+        }
+    }
+
+    #[test]
     fn pan_resize_zoom_at_cursor_and_reset() {
         let atlas = Atlas::new(&World::kestrel().unwrap());
         for (w, h) in [(1280., 720.), (1920., 1080.)] {
@@ -282,7 +336,12 @@ mod tests {
 
     #[test]
     fn rendered_edges_are_shared_exactly_and_picking_prefers_lower_id() {
-        let atlas = Atlas::new(&World::kestrel().unwrap());
+        for world in [World::kestrel().unwrap(), World::regional().unwrap()] {
+            check_edges(&Atlas::new(&world));
+        }
+    }
+
+    fn check_edges(atlas: &Atlas) {
         let mut segments = BTreeMap::new();
         let mut camera = Camera::new(Rect::new(0., 0., 1280., 720.));
         camera.zoom_at(vec2(316., 400.), 1.8);

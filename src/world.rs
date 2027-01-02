@@ -62,13 +62,79 @@ impl World {
         Self::from_json(include_str!("../scenarios/kestrel.json"))
     }
 
+    /// Expand the original two corridors with crossroads and feeder roads.
+    /// Keep a province's ID tied to its coordinates, never the loop index of
+    /// the included cells. The six skipped sites lie on existing diagonals.
+    pub fn regional() -> Result<Self, String> {
+        let mut scenario: Scenario =
+            serde_json::from_str(include_str!("../scenarios/kestrel.json"))
+                .map_err(|e| e.to_string())?;
+        let roots = [
+            "Birch", "Thorn", "Elm", "Marsh", "Oak", "West", "Lark", "East", "Finch", "Slate",
+            "Grey", "Hare", "Fox",
+        ];
+        let endings = [
+            "crest", "holt", "wick", "mere", "ford", "well", "brook", "mill", "stead",
+        ];
+        let mut grid = [[None; 13]; 9];
+        for p in &scenario.provinces {
+            let [x, y] = p.center;
+            grid[y as usize][x as usize] = Some(p.id);
+        }
+        for (y, ending) in endings.iter().enumerate() {
+            for (x, root) in roots.iter().enumerate() {
+                if matches!((x, y), (1 | 11, 2 | 4) | (3 | 9, 6)) {
+                    continue;
+                }
+                let id = *grid[y][x].get_or_insert_with(|| {
+                    let id = ProvinceId(1000 + (y * 13 + x) as u32);
+                    let owner = if x < 6 || (x == 6 && y >= 4) {
+                        Country::Alder
+                    } else {
+                        Country::Veyra
+                    };
+                    let terrain = match (x, y) {
+                        (0 | 4 | 8 | 12, 4 | 8) | (6, 3) => Terrain::Urban,
+                        (7..=12, 0..=2) | (0..=2, 6..=8) => Terrain::Hills,
+                        (0..=5, 0..=1) | (7..=10, 5..=7) | (3..=4, 3..=4) => Terrain::Forest,
+                        _ => Terrain::Plains,
+                    };
+                    scenario.provinces.push(Province {
+                        id,
+                        name: format!("{root}{ending}"),
+                        center: [x as u32, y as u32],
+                        terrain,
+                        owner,
+                        controller: Some(owner),
+                    });
+                    id
+                });
+                if x > 0
+                    && let Some(west) = grid[y][x - 1]
+                {
+                    scenario.links.push([id, west]);
+                }
+                if y > 0
+                    && let Some(north) = grid[y - 1][x]
+                {
+                    scenario.links.push([id, north]);
+                }
+            }
+        }
+        Self::validate(scenario)
+    }
+
     pub fn from_json(input: &str) -> Result<Self, String> {
+        Self::validate(serde_json::from_str(input).map_err(|e| e.to_string())?)
+    }
+
+    fn validate(scenario: Scenario) -> Result<Self, String> {
         let Scenario {
             depot,
             objective,
             mut provinces,
             links,
-        } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        } = scenario;
         provinces.sort_unstable_by_key(|province| province.id);
         let mut indices = HashMap::with_capacity(provinces.len());
         let mut centers = HashSet::with_capacity(provinces.len());
