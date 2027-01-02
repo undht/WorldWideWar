@@ -38,7 +38,7 @@ Break each row into individually testable tasks when it becomes active. Keep AI,
 | 14 ✓ | [Regional map, map modes, unit clustering and graph stress tests](docs/region.md) | Compare input latency and frame p99 during fast-forward against the small map on both platforms. Profile before optimizing. |
 | 15 ✓ | [Resources, factories, queues, equipment and manpower](docs/industry.md) | A shortage reduces replacements and the UI traces it to the responsible queue. |
 | 16 ✓ | [Research, doctrines, formation design and command groups](docs/staff.md) | A researched upgrade changes a battle through documented modifiers and survives reload. |
-| 17 | Front planning, reserves, encirclement and weather | An adaptive opponent reacts to a cut supply line without constant order reversals. |
+| 17 ✓ | [Front planning, reserves, encirclement and weather](docs/operations.md) | [Adaptive relief](docs/relief.md) restores supply in 24 of 24 trials with one order each. |
 | 18 | Politics, trade, diplomacy, occupation and peace | Three countries form an alliance, fight and settle territory with consistent ownership. |
 | 19 | Air missions, naval routes, convoys and amphibious operations | Interdiction changes deliveries. Escorts mitigate it at a measurable cost. |
 | 20 | Intelligence, uncertainty and coalition planning | Hidden enemy movements cannot affect AI decisions without an observation. |

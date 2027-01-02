@@ -1,4 +1,27 @@
-# Kestrel Crossing · Steps 14–16
+# Kestrel Crossing · Step 17
+
+Start a fresh local campaign with `cargo run --locked --release` or add ` -- --region` for the larger map. Select a brigade and province, press **P**, then choose **Hold reserve** or **Auto reserve**. [Front orders](docs/operations.md) explains deployment and the [weather guide](docs/logistics17.md) covers capacity, alternate supply routes and encirclement.
+
+### Verified behavior at `f250856`
+
+- In the [Reed Junction exercise](docs/relief.md), Adaptive restored the 1st Rifles' supply route by H8 in all 24 seeds. It issued one relief order per run. Fixed restored none by H8. In the separate moving-reserve case, Adaptive redirected an existing march once at H4, then held that course until recapture at H13. Overall campaign balance remains unmeasured under v4.
+- The 1280 × 720 Linux desktop test exercised holding, committing, stopping and automatically deploying a reserve, a captured depot, the forecast, end-of-campaign attrition and restoring a paused plan. A real Step 16 regional save round-tripped unchanged. Restarting created a separate v4 save that preserved the new plan. See [save rules](docs/step03.md).
+- Linux passed `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (80 tests), `cargo test --locked --no-default-features` (70 tests) and `cargo build --locked --release`. The two [explicit release workloads](docs/region.md) passed, including a 348-hop route on the 25,000-node graph.
+
+[Native CI](https://github.com/undht/WorldWideWar/actions/runs/53297989451) passed on Windows and Linux. Both directions of the exchange matched all four formats from H0 through H72, including reload at H26. The v4 check rejected an edited isolation count. The 25,000-node route search took 7.53 ms on Linux and 8.94 ms on Windows.
+
+[Desktop CI](https://github.com/undht/WorldWideWar/actions/runs/53297989437) verified manual and automatic orders, restart, reload, tutorial and factory controls on Windows. The [6× timing method](docs/region.md) measured 300 frames and 100 layer clicks per map with software OpenGL at 960 × 540.
+
+| Platform | Frame p99, 12 provinces | Frame p99, 111 provinces | Click p99, 12 provinces | Click p99, 111 provinces |
+|---|---:|---:|---:|---:|
+| Linux | 17.31 ms | 21.44 ms | 45.56 ms | 54.93 ms |
+| Windows | 43.04 ms | 54.11 ms | 123.12 ms | 154.98 ms |
+
+Hardware GPU and physical display latency remain unmeasured. Desktop tests do not establish the five-minute usability target from Step 13.
+
+**Next engineering step** · Step 18 covers politics, trade, diplomacy, occupation and peace. Begin with a test that tracks ownership and control as three countries form an alliance, fight and settle territory.
+
+## Steps 14–16
 
 Run `cargo run --locked --release` for the local map or append ` -- --region` for the regional campaign. Switching campaigns pauses play. Each has a separate save slot. See [save rules and exchange](docs/step03.md) for v2 compatibility and v3 replay order.
 
@@ -13,8 +36,6 @@ Linux passed `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D war
 [Native CI](https://github.com/undht/WorldWideWar/actions/runs/53296064591) passed both test suites, release builds, the routing workload and the Windows ↔ Linux exchanges for v1, v2 and v3. Each direction matched H0–H72, reloaded at H26 and rejected edited save data.
 
 [Desktop CI](https://github.com/undht/WorldWideWar/actions/runs/53296064620) passed the Windows gameplay checks and both 6× timing runs. The 960 × 540 Windows test repeated the shortage drill, recovered production after a reload and advanced research. Moving from 12 to 111 provinces raised frame p99 from 20.07 to 25.23 ms on Linux and from 50.70 to 61.80 ms on Windows. Click p99 rose from 53.55 to 74.42 ms and from 139.58 to 179.97 ms respectively. Both used software rendering. Hardware GPU performance remains unmeasured.
-
-**Next engineering step** · Step 17 covers front planning, reserves, encirclement and weather. Start with a scenario that cuts a supply route and measures opponent order reversals. The Step 13 first-time player observation is still pending.
 
 ## Step 13 implemented · first-time player observation pending
 
