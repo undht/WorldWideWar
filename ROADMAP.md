@@ -27,7 +27,7 @@ First objective: command either side on a small, readable map and win a 72-hour 
 | 10 ✓ | Move depot capacity and delivery onto the graph. Show shortages and detour costs. | Cut and restore a junction. Verify conservation, fair allocation and a visible explanation. |
 | 11 ✓ | Resolve simultaneous arrivals, combat, retreat and town control. | Reverse unit iteration and compare outcomes. Explain each result from the combat log. |
 | 12 ✓ | Give the AI the same legal orders and visible information as the player. | Compare adaptive and fixed policies on paired seeds with sides swapped. Track losses, shortages and order churn. Preserve a losing case as a regression. |
-| 13 | Finish the tutorial and campaign summary. | Test whether a first-time player can diagnose and resolve a shortage within five minutes. Record observed results separately from developer tests. |
+| 13 | [Tutorial and campaign summary](docs/step13.md) implemented. Observation pending. | Test whether a first-time player can diagnose and resolve a shortage within five minutes. Record observed results separately from developer tests. |
 
 ## Expansion sequence
 
